@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createInitialCallState,
+  evaluateRoomJoinEligibility,
   formatCallDuration,
   parseServerMessage,
   sanitizeDisplayName,
@@ -45,3 +46,43 @@ test('parseServerMessage and sanitizeDisplayName handle malformed input safely',
   assert.equal(sanitizeDisplayName('   ', 'Guest'), 'Guest');
   assert.equal(sanitizeDisplayName('  Mia   Chen  ', 'Guest'), 'Mia Chen');
 });
+
+test('evaluateRoomJoinEligibility strictly caps calls at 2 participants', () => {
+  assert.equal(evaluateRoomJoinEligibility(null, 'p_user2_abc').allowed, false);
+  assert.equal(
+    evaluateRoomJoinEligibility({ status: 'ended', callerId: 'p_caller_1' }, 'p_user2_abc').allowed,
+    false,
+  );
+  const selfCheck = evaluateRoomJoinEligibility(
+    { status: 'waiting', callerId: 'p_caller_1' },
+    'p_caller_1',
+  );
+  assert.equal(selfCheck.allowed, false);
+  if (!selfCheck.allowed) assert.equal(selfCheck.reason, 'already-in-call');
+  assert.deepEqual(
+    evaluateRoomJoinEligibility({ status: 'waiting', callerId: 'p_caller_1' }, 'p_user2_abc'),
+    { allowed: true },
+  );
+
+  // 3rd person trying to join connecting/connected/claimed room must be rejected as full
+  const connectingCheck = evaluateRoomJoinEligibility(
+    { status: 'connecting', callerId: 'p_caller_1', receiverId: 'p_user2_abc', receiverName: 'Liam' },
+    'p_user3_xyz',
+  );
+  assert.equal(connectingCheck.allowed, false);
+  if (!connectingCheck.allowed) assert.equal(connectingCheck.reason, 'full');
+
+  const connectedCheck = evaluateRoomJoinEligibility(
+    { status: 'connected', callerId: 'p_caller_1', receiverId: 'p_user2_abc' },
+    'p_user3_xyz',
+  );
+  assert.equal(connectedCheck.allowed, false);
+  if (!connectedCheck.allowed) assert.equal(connectedCheck.reason, 'full');
+
+  const claimedWaitingCheck = evaluateRoomJoinEligibility(
+    { status: 'waiting', callerId: 'p_caller_1', receiverId: 'p_user2_abc' },
+    'p_user3_xyz',
+  );
+  assert.equal(claimedWaitingCheck.allowed, false);
+});
+

@@ -22,6 +22,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidParticipantId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidDisplayName(name) {
       return name is string && name.size() >= 1 && name.size() <= 24;
     }
@@ -37,12 +41,14 @@ service cloud.firestore {
     }
 
     function isValidRoomShape(data) {
-      return data.keys().hasAll(['status', 'callerName', 'callerMuted', 'callerVideoOff', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['status', 'callerId', 'callerName', 'callerMuted', 'callerVideoOff', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'status',
+          'callerId',
           'callerName',
           'callerMuted',
           'callerVideoOff',
+          'receiverId',
           'receiverName',
           'receiverMuted',
           'receiverVideoOff',
@@ -53,11 +59,13 @@ service cloud.firestore {
           'updatedAt'
         ])
         && data.status in ['waiting', 'connecting', 'connected', 'ended']
+        && isValidParticipantId(data.callerId)
         && isValidDisplayName(data.callerName)
         && data.callerMuted is bool
         && data.callerVideoOff is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
+        && (!('receiverId' in data) || isValidParticipantId(data.receiverId))
         && (!('receiverName' in data) || isValidDisplayName(data.receiverName))
         && (!('receiverMuted' in data) || data.receiverMuted is bool)
         && (!('receiverVideoOff' in data) || data.receiverVideoOff is bool)
@@ -83,7 +91,7 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // Ephemeral WebRTC signaling rooms (capability-code protected; zero list/scraping)
+    // Ephemeral WebRTC signaling rooms (strict 2-person call; zero list/scraping)
     match /rooms/{roomId} {
       allow get: if isValidRoomId(roomId);
       allow list: if false;
@@ -91,7 +99,7 @@ service cloud.firestore {
       allow create: if isValidRoomId(roomId)
         && isValidRoomShape(incoming())
         && incoming().status == 'waiting'
-        && incoming().keys().hasOnly(['status', 'callerName', 'callerMuted', 'callerVideoOff', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['status', 'callerId', 'callerName', 'callerMuted', 'callerVideoOff', 'createdAt', 'updatedAt'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -99,14 +107,19 @@ service cloud.firestore {
         && isValidRoomShape(incoming())
         && existing().status != 'ended'
         && incoming().createdAt == existing().createdAt
+        && incoming().callerId == existing().callerId
+        && (!('receiverId' in existing()) || ('receiverId' in incoming() && incoming().receiverId == existing().receiverId))
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Receiver joins waiting room
+          // Action 1: Single receiver claims the open waiting slot (strictly max 2 participants)
           (
             existing().status == 'waiting'
+            && !('receiverId' in existing())
+            && !('receiverName' in existing())
             && incoming().status == 'connecting'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receiverName', 'receiverMuted', 'receiverVideoOff', 'updatedAt'])
-            && incoming().keys().hasAll(['receiverName', 'receiverMuted', 'receiverVideoOff'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receiverId', 'receiverName', 'receiverMuted', 'receiverVideoOff', 'updatedAt'])
+            && incoming().keys().hasAll(['receiverId', 'receiverName', 'receiverMuted', 'receiverVideoOff'])
+            && incoming().receiverId != existing().callerId
           )
           // Action 2: Caller publishes SDP offer once
           || (
@@ -153,7 +166,7 @@ service cloud.firestore {
           && isValidCandidateShape(incoming())
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended';
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status in ['waiting', 'connecting', 'connected'];
         allow update: if false;
         allow delete: if isValidRoomId(roomId) && isValidCandidateId(candidateId);
       }
@@ -166,7 +179,8 @@ service cloud.firestore {
           && isValidCandidateShape(incoming())
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended';
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status in ['connecting', 'connected']
+          && 'receiverId' in get(/databases/$(database)/documents/rooms/$(roomId)).data;
         allow update: if false;
         allow delete: if isValidRoomId(roomId) && isValidCandidateId(candidateId);
       }

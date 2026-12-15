@@ -26,6 +26,7 @@ interface LobbyViewProps {
   onClearError: () => void;
   onCreateRoom: (displayName: string) => void;
   onJoinRoom: (roomCode: string, displayName: string) => void;
+  isSubmitting?: boolean;
   effects: VideoEffectsSettings;
   onEffectsChange: (updater: (prev: VideoEffectsSettings) => VideoEffectsSettings) => void;
   isMicMuted: boolean;
@@ -38,6 +39,8 @@ interface LobbyViewProps {
   onToggleFaceFlip: () => void;
   onFlipCamera: () => void;
   processorRef: RefObject<VideoEffectsProcessor | null>;
+  showEffects?: boolean;
+  onShowEffectsChange?: (open: boolean) => void;
 }
 
 export function LobbyView({
@@ -50,6 +53,7 @@ export function LobbyView({
   onClearError,
   onCreateRoom,
   onJoinRoom,
+  isSubmitting = false,
   effects,
   onEffectsChange,
   isMicMuted,
@@ -62,11 +66,19 @@ export function LobbyView({
   onToggleFaceFlip,
   onFlipCamera,
   processorRef,
+  showEffects: controlledShowEffects,
+  onShowEffectsChange,
 }: LobbyViewProps) {
   const [internalRoleTab, setInternalRoleTab] = useState<LobbyRoleTab>('caller');
   const roleTab = controlledRoleTab ?? internalRoleTab;
   const [joinCode, setJoinCode] = useState(initialJoinCode);
-  const [showEffects, setShowEffects] = useState(false);
+  const [internalShowEffects, setInternalShowEffects] = useState(false);
+  const showEffects = controlledShowEffects ?? internalShowEffects;
+
+  const setShowEffectsOpen = (open: boolean) => {
+    setInternalShowEffects(open);
+    onShowEffectsChange?.(open);
+  };
 
   const handleTabSwitch = (nextTab: LobbyRoleTab) => {
     setInternalRoleTab(nextTab);
@@ -160,7 +172,7 @@ export function LobbyView({
 
               <button
                 type="button"
-                onClick={() => setShowEffects((v) => !v)}
+                onClick={() => setShowEffectsOpen(!showEffects)}
                 aria-expanded={showEffects}
                 aria-label="Toggle filters and backgrounds"
                 className={`inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-xs font-semibold backdrop-blur-md transition-colors ${
@@ -240,7 +252,7 @@ export function LobbyView({
               maxLength={24}
               value={localName}
               onChange={(e) => onLocalNameChange(e.target.value)}
-              placeholder={roleTab === 'caller' ? 'Optional (e.g. Tahreem)' : 'Optional (e.g. Liam)'}
+              placeholder={roleTab === 'caller' ? 'Optional (e.g. Tahreem)' : 'Optional (e.g. Reyhan)'}
               className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-200 bg-white px-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0095F6] focus:outline-none"
             />
           </div>
@@ -258,9 +270,10 @@ export function LobbyView({
             <form onSubmit={handleCreateSubmit} className="mt-5">
               <button
                 type="submit"
-                className="min-h-[48px] w-full rounded-xl bg-[#0095F6] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0084db] active:scale-[0.99]"
+                disabled={isSubmitting}
+                className="min-h-[48px] w-full rounded-xl bg-[#0095F6] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0084db] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Create Room & Get Code
+                {isSubmitting ? 'Creating Room...' : 'Create Room & Get Code'}
               </button>
             </form>
           ) : (
@@ -291,15 +304,16 @@ export function LobbyView({
 
               <button
                 type="submit"
-                className="min-h-[48px] w-full rounded-xl bg-[#0095F6] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0084db] active:scale-[0.99]"
+                disabled={isSubmitting}
+                className="min-h-[48px] w-full rounded-xl bg-[#0095F6] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0084db] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Join Video Call
+                {isSubmitting ? 'Joining Call...' : 'Join Video Call'}
               </button>
             </form>
           )}
 
           <p className="mt-5 text-xs text-slate-400">
-            Calls are peer-to-peer. Nothing is recorded or saved.
+            Private 1-on-1 call (strictly 2 people). Nothing is recorded or saved.
           </p>
         </section>
       </div>

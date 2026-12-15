@@ -320,3 +320,16 @@ export function buildCanvasFilterString(
 
   return parts.length > 0 ? parts.join(' ') : 'none';
 }
+
+export function hasActiveVideoEffects(effects: VideoEffectsSettings): boolean {
+  return (
+    effects.filterId !== 'normal' ||
+    effects.backgroundId !== 'none' ||
+    effects.arOverlayId !== 'none' ||
+    effects.beautyLevel > 0 ||
+    effects.ringLightLevel !== 0 ||
+    effects.isMirrored ||
+    effects.isFaceFlipped
+  );
+}
+

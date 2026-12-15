@@ -1,6 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useWebRTCCall } from './hooks/useWebRTCCall';
-import { normalizeRoomCode } from './utils/roomCode';
+import {
+  buildUrlForRoute,
+  normalizeHistoryState,
+  resolveRouteFromLocation,
+  type AppRoute,
+  type OverlayPanel,
+} from './utils/navigation';
 import { LobbyView, type LobbyRoleTab } from './components/LobbyView';
 import { CallStage } from './components/CallStage';
 import { CallEndedView } from './components/CallEndedView';
@@ -9,6 +15,7 @@ import { WaveCallLogo } from './components/WaveCallLogo';
 export default function App() {
   const {
     callState,
+    isSubmitting,
     effects,
     setEffects,
     isMicMuted,
@@ -27,6 +34,7 @@ export default function App() {
     createRoom,
     joinRoom,
     endCall,
+    leaveCallToLobby,
     returnToLobby,
     toggleMic,
     toggleCamera,
@@ -34,21 +42,206 @@ export default function App() {
     flipCamera,
   } = useWebRTCCall();
 
-  const initialJoinParams = useMemo(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = normalizeRoomCode(params.get('code') ?? '');
-    return {
-      tab: code.length > 0 ? ('receiver' as LobbyRoleTab) : ('caller' as LobbyRoleTab),
-      code,
-    };
+  const initialLocation = useMemo(() => {
+    const resolved = resolveRouteFromLocation(
+      window.location.pathname,
+      window.location.search,
+      {
+        hasActiveCall: false,
+        hasEndedCall: false,
+      },
+    );
+    if (resolved.redirectedToHome && window.location.pathname !== '/') {
+      window.history.replaceState({ route: 'home', panel: 'none', code: '' }, '', '/');
+    }
+    return resolved;
   }, []);
 
-  const [roleTab, setRoleTab] = useState<LobbyRoleTab>(initialJoinParams.tab);
+  const [roleTab, setRoleTab] = useState<LobbyRoleTab>(
+    initialLocation.route === 'join' ? 'receiver' : 'caller',
+  );
+  const [overlayPanel, setOverlayPanel] = useState<OverlayPanel>('none');
 
   const inCallStage =
     callState.phase === 'waiting' ||
     callState.phase === 'connecting' ||
     callState.phase === 'connected';
+
+  const callPhaseRef = useRef(callState.phase);
+  const prevPhaseRef = useRef(callState.phase);
+  const roleTabRef = useRef(roleTab);
+  const overlayPanelRef = useRef(overlayPanel);
+  const initialCodeRef = useRef(initialLocation.code);
+
+  useEffect(() => {
+    callPhaseRef.current = callState.phase;
+  }, [callState.phase]);
+
+  useEffect(() => {
+    roleTabRef.current = roleTab;
+  }, [roleTab]);
+
+  useEffect(() => {
+    overlayPanelRef.current = overlayPanel;
+  }, [overlayPanel]);
+
+  // Initialize history state & fallback unavailable URLs to Home on mount
+  useEffect(() => {
+    if (initialLocation.redirectedToHome) {
+      window.history.replaceState({ route: 'home', panel: 'none', code: '' }, '', '/');
+    } else {
+      window.history.replaceState(
+        {
+          route: initialLocation.route,
+          panel: 'none',
+          code: initialLocation.code,
+        },
+        '',
+        buildUrlForRoute(initialLocation.route, initialLocation.code),
+      );
+    }
+  }, [initialLocation]);
+
+  // Sync call lifecycle transitions with browser history so phone Back works cleanly
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    const next = callState.phase;
+    prevPhaseRef.current = next;
+
+    const wasInCall = prev === 'waiting' || prev === 'connecting' || prev === 'connected';
+    const isNowInCall = next === 'waiting' || next === 'connecting' || next === 'connected';
+
+    if (!wasInCall && isNowInCall) {
+      setOverlayPanel('none');
+      if (window.location.pathname !== '/call') {
+        window.history.pushState({ route: 'call', panel: 'none' }, '', '/call');
+      }
+    } else if (wasInCall && next === 'ended') {
+      setOverlayPanel('none');
+      window.history.replaceState({ route: 'ended', panel: 'none' }, '', '/ended');
+    }
+  }, [callState.phase]);
+
+  // Handle hardware / gesture phone Back & Forward navigation
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const phase = callPhaseRef.current;
+      const hasActiveCall =
+        phase === 'waiting' || phase === 'connecting' || phase === 'connected';
+      const hasEndedCall = phase === 'ended';
+
+      const resolved = resolveRouteFromLocation(
+        window.location.pathname,
+        window.location.search,
+        { hasActiveCall, hasEndedCall },
+      );
+
+      if (resolved.redirectedToHome) {
+        if (hasActiveCall) {
+          leaveCallToLobby();
+        } else if (hasEndedCall) {
+          returnToLobby();
+        }
+        setRoleTab('caller');
+        setOverlayPanel('none');
+        window.history.replaceState({ route: 'home', panel: 'none', code: '' }, '', '/');
+        return;
+      }
+
+      const histState = normalizeHistoryState(event.state, resolved.route, resolved.code);
+
+      if (resolved.route === 'home' || resolved.route === 'join') {
+        if (hasActiveCall) {
+          leaveCallToLobby();
+        } else if (hasEndedCall) {
+          returnToLobby();
+        }
+        setRoleTab(resolved.route === 'join' ? 'receiver' : 'caller');
+        setOverlayPanel(histState.panel);
+        return;
+      }
+
+      setOverlayPanel(histState.panel);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [leaveCallToLobby, returnToLobby]);
+
+  const handleRoleTabChange = useCallback(
+    (nextTab: LobbyRoleTab) => {
+      if (nextTab === roleTabRef.current && overlayPanelRef.current === 'none') {
+        return;
+      }
+      setRoleTab(nextTab);
+      setOverlayPanel('none');
+      const nextRoute: AppRoute = nextTab === 'receiver' ? 'join' : 'home';
+      const code = nextRoute === 'join' ? initialCodeRef.current : '';
+      window.history.pushState(
+        { route: nextRoute, panel: 'none', code },
+        '',
+        buildUrlForRoute(nextRoute, code),
+      );
+    },
+    [],
+  );
+
+  const handleOverlayPanelChange = useCallback(
+    (panel: 'effects' | 'audio', open: boolean) => {
+      const activeRoute: AppRoute = inCallStage
+        ? 'call'
+        : callState.phase === 'ended'
+          ? 'ended'
+          : roleTabRef.current === 'receiver'
+            ? 'join'
+            : 'home';
+      const code = activeRoute === 'join' ? initialCodeRef.current : '';
+
+      if (open) {
+        if (overlayPanelRef.current === 'none') {
+          window.history.pushState(
+            { route: activeRoute, panel, code },
+            '',
+            window.location.pathname + window.location.search,
+          );
+        } else {
+          window.history.replaceState(
+            { route: activeRoute, panel, code },
+            '',
+            window.location.pathname + window.location.search,
+          );
+        }
+        setOverlayPanel(panel);
+      } else {
+        setOverlayPanel('none');
+        const currentHistPanel = (window.history.state as { panel?: OverlayPanel } | null)?.panel;
+        if (currentHistPanel && currentHistPanel !== 'none') {
+          window.history.back();
+        }
+      }
+    },
+    [callState.phase, inCallStage],
+  );
+
+  const handleNavigateHome = useCallback(
+    (e?: MouseEvent) => {
+      e?.preventDefault();
+      const wasEnded = callPhaseRef.current === 'ended';
+      if (wasEnded) {
+        returnToLobby();
+      }
+      setRoleTab('caller');
+      setOverlayPanel('none');
+      if (window.location.pathname !== '/' || window.location.search !== '') {
+        if (wasEnded) {
+          window.history.replaceState({ route: 'home', panel: 'none', code: '' }, '', '/');
+        } else {
+          window.history.pushState({ route: 'home', panel: 'none', code: '' }, '', '/');
+        }
+      }
+    },
+    [returnToLobby],
+  );
 
   return (
     <div className="min-h-dvh bg-[#FAFAFA] text-slate-900">
@@ -57,6 +250,7 @@ export default function App() {
           <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
             <a
               href="/"
+              onClick={handleNavigateHome}
               className="flex shrink-0 items-center gap-2.5 whitespace-nowrap text-lg font-bold tracking-tight text-slate-900"
             >
               <WaveCallLogo size={30} />
@@ -73,14 +267,15 @@ export default function App() {
       {callState.phase === 'lobby' && (
         <LobbyView
           roleTab={roleTab}
-          onRoleTabChange={setRoleTab}
-          initialJoinCode={initialJoinParams.code}
+          onRoleTabChange={handleRoleTabChange}
+          initialJoinCode={initialLocation.code}
           localName={callState.localName}
           onLocalNameChange={setLocalName}
           errorMessage={callState.errorMessage}
           onClearError={clearError}
           onCreateRoom={createRoom}
           onJoinRoom={joinRoom}
+          isSubmitting={isSubmitting}
           effects={effects}
           onEffectsChange={setEffects}
           isMicMuted={isMicMuted}
@@ -93,6 +288,8 @@ export default function App() {
           onToggleFaceFlip={toggleFaceFlip}
           onFlipCamera={flipCamera}
           processorRef={processorRef}
+          showEffects={overlayPanel === 'effects'}
+          onShowEffectsChange={(open) => handleOverlayPanelChange('effects', open)}
         />
       )}
 
@@ -117,6 +314,10 @@ export default function App() {
           onFlipCamera={flipCamera}
           onEndCall={endCall}
           processorRef={processorRef}
+          showEffects={overlayPanel === 'effects'}
+          onShowEffectsChange={(open) => handleOverlayPanelChange('effects', open)}
+          showAudioSheet={overlayPanel === 'audio'}
+          onShowAudioSheetChange={(open) => handleOverlayPanelChange('audio', open)}
         />
       )}
 
@@ -125,7 +326,7 @@ export default function App() {
           remoteName={callState.remoteName}
           durationSeconds={callState.durationSeconds}
           endReason={callState.errorMessage}
-          onReturnToLobby={returnToLobby}
+          onReturnToLobby={() => handleNavigateHome()}
         />
       )}
     </div>

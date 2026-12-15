@@ -9,6 +9,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -17,6 +18,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   createInitialCallState,
+  evaluateRoomJoinEligibility,
   sanitizeDisplayName,
   validateJoinRequest,
   type CallSessionState,
@@ -25,15 +27,22 @@ import {
   type AudioOutputDeviceInfo,
   type AudioRouteMode,
 } from '../utils/audioOutput';
-import { DEFAULT_EFFECTS_SETTINGS, type VideoEffectsSettings } from '../utils/filters';
+import {
+  DEFAULT_EFFECTS_SETTINGS,
+  hasActiveVideoEffects,
+  type VideoEffectsSettings,
+} from '../utils/filters';
 import { generateRoomCode } from '../utils/roomCode';
 import {
+  createEphemeralParticipantId,
   SIGNALING_LIMITS,
   sanitizeSignalingName,
   validateIceCandidatePayload,
   validateSdpPayload,
 } from '../utils/roomSignalingValidation';
 import { VideoEffectsProcessor } from '../utils/videoProcessor';
+
+export { hasActiveVideoEffects };
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -44,9 +53,11 @@ const RTC_CONFIG: RTCConfiguration = {
 
 interface RoomDocumentData {
   status: 'waiting' | 'connecting' | 'connected' | 'ended';
+  callerId: string;
   callerName: string;
   callerMuted: boolean;
   callerVideoOff: boolean;
+  receiverId?: string;
   receiverName?: string;
   receiverMuted?: boolean;
   receiverVideoOff?: boolean;
@@ -55,16 +66,26 @@ interface RoomDocumentData {
   endedBy?: 'caller' | 'receiver';
 }
 
-export function hasActiveVideoEffects(effects: VideoEffectsSettings): boolean {
-  return (
-    effects.filterId !== 'normal' ||
-    effects.backgroundId !== 'none' ||
-    effects.arOverlayId !== 'none' ||
-    effects.beautyLevel > 0 ||
-    effects.ringLightLevel !== 0 ||
-    effects.isFaceFlipped
-  );
+class JoinRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JoinRejectedError';
+  }
 }
+
+function findSenderByKind(
+  pc: RTCPeerConnection,
+  kind: 'audio' | 'video',
+): RTCRtpSender | undefined {
+  const transceiver = pc
+    .getTransceivers()
+    .find(
+      (t) =>
+        t.sender.track?.kind === kind || t.receiver.track?.kind === kind,
+    );
+  return transceiver?.sender ?? pc.getSenders().find((s) => s.track?.kind === kind);
+}
+
 
 export function useWebRTCCall() {
   const [callState, setCallState] = useState<CallSessionState>(() => createInitialCallState());
@@ -76,6 +97,7 @@ export function useWebRTCCall() {
   const [localMediaStream, setLocalMediaStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const processorRef = useRef<VideoEffectsProcessor | null>(null);
   if (!processorRef.current && typeof document !== 'undefined') {
@@ -90,6 +112,8 @@ export function useWebRTCCall() {
   const isMicMutedRef = useRef(isMicMuted);
   const isCameraOffRef = useRef(isCameraOff);
   const facingModeRef = useRef<'user' | 'environment'>('user');
+  const participantIdRef = useRef<string>(createEphemeralParticipantId());
+  const isSubmittingRef = useRef(false);
 
   const unsubRoomRef = useRef<Unsubscribe | null>(null);
   const unsubCandidatesRef = useRef<Unsubscribe | null>(null);
@@ -188,6 +212,7 @@ export function useWebRTCCall() {
           sourceVideoRef.current.srcObject = stream;
           await sourceVideoRef.current.play().catch(() => undefined);
           processorRef.current?.setSourceVideo(sourceVideoRef.current);
+          processorRef.current?.renderSingleFrameNow();
         }
 
         const pc = pcRef.current;
@@ -198,26 +223,21 @@ export function useWebRTCCall() {
             : stream.getVideoTracks()[0];
           const audioTrack = stream.getAudioTracks()[0];
 
-          const transceivers = pc.getTransceivers();
-          const videoTransceiver = transceivers.find(
-            (t) => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video',
-          );
+          const videoSender = findSenderByKind(pc, 'video');
           if (videoTrack) {
             videoTrack.enabled = !isCameraOffRef.current;
-            if (videoTransceiver) {
-              await videoTransceiver.sender.replaceTrack(videoTrack).catch(() => undefined);
+            if (videoSender) {
+              await videoSender.replaceTrack(videoTrack).catch(() => undefined);
             } else {
               pc.addTrack(videoTrack, stream);
             }
           }
 
-          const audioTransceiver = transceivers.find(
-            (t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio',
-          );
+          const audioSender = findSenderByKind(pc, 'audio');
           if (audioTrack) {
             audioTrack.enabled = !isMicMutedRef.current;
-            if (audioTransceiver) {
-              await audioTransceiver.sender.replaceTrack(audioTrack).catch(() => undefined);
+            if (audioSender) {
+              await audioSender.replaceTrack(audioTrack).catch(() => undefined);
             } else {
               pc.addTrack(audioTrack, stream);
             }
@@ -323,7 +343,7 @@ export function useWebRTCCall() {
     const pc = pcRef.current;
     const rawStream = rawMediaStreamRef.current;
     if (!pc || !rawStream || rawStream.getVideoTracks().length === 0) return;
-    const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
+    const videoSender = findSenderByKind(pc, 'video');
     if (!videoSender) return;
 
     const useProcessed = hasActiveVideoEffects(effects);
@@ -331,8 +351,11 @@ export function useWebRTCCall() {
       ? processorRef.current?.getOutputStream(24).getVideoTracks()[0]
       : rawStream.getVideoTracks()[0];
 
-    if (targetTrack && videoSender.track !== targetTrack) {
-      videoSender.replaceTrack(targetTrack).catch(() => undefined);
+    if (targetTrack) {
+      targetTrack.enabled = !isCameraOffRef.current;
+      if (videoSender.track !== targetTrack) {
+        videoSender.replaceTrack(targetTrack).catch(() => undefined);
+      }
     }
   }, [effects]);
 
@@ -496,144 +519,154 @@ export function useWebRTCCall() {
 
   const createRoom = useCallback(
     async (displayName: string) => {
-      if (!rawMediaStreamRef.current) {
-        await acquireCameraAndMic(facingModeRef.current);
-      }
-
-      cleanupSignalingListeners();
-      cleanupPeerConnection();
-      endedLocallyRef.current = false;
-
-      const cleanName = sanitizeSignalingName(displayName, 'Caller');
-      const hasCam = Boolean(rawMediaStreamRef.current?.getVideoTracks().length);
-
-      let roomCode = generateRoomCode();
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-          const existingSnap = await getDoc(doc(db, 'rooms', roomCode));
-          if (!existingSnap.exists()) break;
-          roomCode = generateRoomCode();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.GET, `rooms/${roomCode}`);
-        }
-      }
-
-      const roomPath = `rooms/${roomCode}`;
-      const roomRef = doc(db, 'rooms', roomCode);
+      if (isSubmittingRef.current) return;
+      isSubmittingRef.current = true;
+      setIsSubmitting(true);
 
       try {
-        await setDoc(roomRef, {
-          status: 'waiting',
-          callerName: cleanName,
-          callerMuted: isMicMutedRef.current,
-          callerVideoOff: isCameraOffRef.current || !hasCam,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, roomPath);
-      }
+        if (!rawMediaStreamRef.current) {
+          await acquireCameraAndMic(facingModeRef.current);
+        }
 
-      setCallState((prev) => ({
-        ...prev,
-        phase: 'waiting',
-        role: 'caller',
-        roomCode,
-        localName: cleanName,
-        durationSeconds: 0,
-        errorMessage: null,
-      }));
+        cleanupSignalingListeners();
+        cleanupPeerConnection();
+        endedLocallyRef.current = false;
 
-      unsubRoomRef.current = onSnapshot(
-        roomRef,
-        async (snap) => {
-          if (!snap.exists()) {
-            if (!endedLocallyRef.current && callStateRef.current.phase !== 'lobby') {
-              cleanupSignalingListeners();
-              cleanupPeerConnection();
-              setCallState((prev) => ({
-                ...prev,
-                phase: 'ended',
-                errorMessage: 'The other person ended the call.',
-              }));
-            }
-            return;
+        const cleanName = sanitizeSignalingName(displayName, 'Caller');
+        const hasCam = Boolean(rawMediaStreamRef.current?.getVideoTracks().length);
+
+        let roomCode = generateRoomCode();
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          try {
+            const existingSnap = await getDoc(doc(db, 'rooms', roomCode));
+            if (!existingSnap.exists()) break;
+            roomCode = generateRoomCode();
+          } catch (err) {
+            handleFirestoreError(err, OperationType.GET, `rooms/${roomCode}`);
           }
+        }
 
-          const data = snap.data() as RoomDocumentData;
+        const roomPath = `rooms/${roomCode}`;
+        const roomRef = doc(db, 'rooms', roomCode);
 
-          if (data.status === 'ended') {
-            if (!endedLocallyRef.current) {
-              cleanupSignalingListeners();
-              cleanupPeerConnection();
-              setCallState((prev) => ({
-                ...prev,
-                phase: 'ended',
-                errorMessage: 'The other person ended the call.',
-              }));
-              void purgeRoomDocuments(roomCode);
+        try {
+          await setDoc(roomRef, {
+            status: 'waiting',
+            callerId: participantIdRef.current,
+            callerName: cleanName,
+            callerMuted: isMicMutedRef.current,
+            callerVideoOff: isCameraOffRef.current || !hasCam,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, roomPath);
+        }
+
+        setCallState((prev) => ({
+          ...prev,
+          phase: 'waiting',
+          role: 'caller',
+          roomCode,
+          localName: displayName.trim(),
+          durationSeconds: 0,
+          errorMessage: null,
+        }));
+
+        unsubRoomRef.current = onSnapshot(
+          roomRef,
+          async (snap) => {
+            if (!snap.exists()) {
+              if (!endedLocallyRef.current && callStateRef.current.phase !== 'lobby') {
+                cleanupSignalingListeners();
+                cleanupPeerConnection();
+                setCallState((prev) => ({
+                  ...prev,
+                  phase: 'ended',
+                  errorMessage: 'The other person ended the call.',
+                }));
+              }
+              return;
             }
-            return;
-          }
 
-          setCallState((prev) => ({
-            ...prev,
-            remoteName: data.receiverName || prev.remoteName,
-            remoteMuted: Boolean(data.receiverMuted),
-            remoteVideoOff: Boolean(data.receiverVideoOff),
-          }));
+            const data = snap.data() as RoomDocumentData;
 
-          // Receiver joined -> create WebRTC offer & listen to receiver ICE candidates
-          if (data.status === 'connecting' && !offerCreatedRef.current) {
-            offerCreatedRef.current = true;
+            if (data.status === 'ended') {
+              if (!endedLocallyRef.current) {
+                cleanupSignalingListeners();
+                cleanupPeerConnection();
+                setCallState((prev) => ({
+                  ...prev,
+                  phase: 'ended',
+                  errorMessage: 'The other person ended the call.',
+                }));
+                void purgeRoomDocuments(roomCode);
+              }
+              return;
+            }
+
             setCallState((prev) => ({
               ...prev,
-              phase: 'connecting',
-              remoteName: data.receiverName || 'Receiver',
-              errorMessage: null,
+              remoteName: data.receiverName || prev.remoteName,
+              remoteMuted: Boolean(data.receiverMuted),
+              remoteVideoOff: Boolean(data.receiverVideoOff),
             }));
 
-            const pc = buildPeerConnection(roomCode, 'callerCandidates');
-            subscribeToRemoteCandidates(roomCode, 'receiverCandidates');
+            // Receiver joined -> create WebRTC offer & listen to receiver ICE candidates
+            if (data.status === 'connecting' && !offerCreatedRef.current) {
+              offerCreatedRef.current = true;
+              setCallState((prev) => ({
+                ...prev,
+                phase: 'connecting',
+                remoteName: data.receiverName || 'Receiver',
+                errorMessage: null,
+              }));
 
-            try {
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              const validatedOffer = validateSdpPayload(pc.localDescription ?? offer, 'offer');
-              if (validatedOffer) {
-                await updateDoc(roomRef, {
-                  offer: validatedOffer,
-                  updatedAt: serverTimestamp(),
-                });
-              }
-            } catch (err) {
-              if (!endedLocallyRef.current) {
-                handleFirestoreError(err, OperationType.UPDATE, roomPath);
+              const pc = buildPeerConnection(roomCode, 'callerCandidates');
+              subscribeToRemoteCandidates(roomCode, 'receiverCandidates');
+
+              try {
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                const validatedOffer = validateSdpPayload(pc.localDescription ?? offer, 'offer');
+                if (validatedOffer) {
+                  await updateDoc(roomRef, {
+                    offer: validatedOffer,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              } catch (err) {
+                if (!endedLocallyRef.current) {
+                  handleFirestoreError(err, OperationType.UPDATE, roomPath);
+                }
               }
             }
-          }
 
-          // Receiver posted answer -> complete WebRTC handshake
-          if (data.answer && !answerAppliedRef.current && pcRef.current) {
-            answerAppliedRef.current = true;
-            try {
-              await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
-              for (const candidate of pendingIceRef.current) {
-                await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+            // Receiver posted answer -> complete WebRTC handshake
+            if (data.answer && !answerAppliedRef.current && pcRef.current) {
+              answerAppliedRef.current = true;
+              try {
+                await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
+                for (const candidate of pendingIceRef.current) {
+                  await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+                }
+                pendingIceRef.current = [];
+                setCallState((prev) => ({ ...prev, phase: 'connected', errorMessage: null }));
+              } catch {
+                // Ignore transient negotiation race errors
               }
-              pendingIceRef.current = [];
-              setCallState((prev) => ({ ...prev, phase: 'connected', errorMessage: null }));
-            } catch {
-              // Ignore transient negotiation race errors
             }
-          }
-        },
-        (error) => {
-          if (!endedLocallyRef.current) {
-            handleFirestoreError(error, OperationType.GET, roomPath);
-          }
-        },
-      );
+          },
+          (error) => {
+            if (!endedLocallyRef.current) {
+              handleFirestoreError(error, OperationType.GET, roomPath);
+            }
+          },
+        );
+      } finally {
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
+      }
     },
     [
       acquireCameraAndMic,
@@ -647,159 +680,192 @@ export function useWebRTCCall() {
 
   const joinRoom = useCallback(
     async (rawCode: string, displayName: string) => {
+      if (isSubmittingRef.current) return;
+
       const check = validateJoinRequest(rawCode);
       if (!check.valid) {
         setCallState((prev) => ({ ...prev, errorMessage: check.error }));
         return;
       }
 
-      if (!rawMediaStreamRef.current) {
-        await acquireCameraAndMic(facingModeRef.current);
-      }
-
-      cleanupSignalingListeners();
-      cleanupPeerConnection();
-      endedLocallyRef.current = false;
-
-      const roomCode = check.normalizedCode;
-      const roomPath = `rooms/${roomCode}`;
-      const roomRef = doc(db, 'rooms', roomCode);
-      const cleanName = sanitizeSignalingName(displayName, 'Receiver');
-      const hasCam = Boolean(rawMediaStreamRef.current?.getVideoTracks().length);
-
-      let roomSnap;
-      try {
-        roomSnap = await getDoc(roomRef);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, roomPath);
-      }
-
-      if (!roomSnap.exists()) {
-        setCallState((prev) => ({
-          ...prev,
-          errorMessage: 'Room not found or call has already ended.',
-        }));
-        return;
-      }
-
-      const initialData = roomSnap.data() as RoomDocumentData;
-      if (initialData.status === 'ended') {
-        setCallState((prev) => ({
-          ...prev,
-          errorMessage: 'Room not found or call has already ended.',
-        }));
-        return;
-      }
-      if (initialData.status !== 'waiting') {
-        setCallState((prev) => ({
-          ...prev,
-          errorMessage: 'This call already has two participants.',
-        }));
-        return;
-      }
-
-      setCallState((prev) => ({
-        ...prev,
-        phase: 'connecting',
-        role: 'receiver',
-        roomCode,
-        localName: cleanName,
-        remoteName: initialData.callerName || 'Caller',
-        remoteMuted: Boolean(initialData.callerMuted),
-        remoteVideoOff: Boolean(initialData.callerVideoOff),
-        durationSeconds: 0,
-        errorMessage: null,
-      }));
-
-      const pc = buildPeerConnection(roomCode, 'receiverCandidates');
-      subscribeToRemoteCandidates(roomCode, 'callerCandidates');
+      isSubmittingRef.current = true;
+      setIsSubmitting(true);
 
       try {
-        await updateDoc(roomRef, {
-          status: 'connecting',
-          receiverName: cleanName,
-          receiverMuted: isMicMutedRef.current,
-          receiverVideoOff: isCameraOffRef.current || !hasCam,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
+        if (!rawMediaStreamRef.current) {
+          await acquireCameraAndMic(facingModeRef.current);
+        }
+
         cleanupSignalingListeners();
         cleanupPeerConnection();
-        handleFirestoreError(err, OperationType.UPDATE, roomPath);
-      }
+        endedLocallyRef.current = false;
 
-      unsubRoomRef.current = onSnapshot(
-        roomRef,
-        async (snap) => {
-          if (!snap.exists()) {
-            if (!endedLocallyRef.current && callStateRef.current.phase !== 'lobby') {
-              cleanupSignalingListeners();
-              cleanupPeerConnection();
-              setCallState((prev) => ({
-                ...prev,
-                phase: 'ended',
-                errorMessage: 'The other person ended the call.',
-              }));
+        const roomCode = check.normalizedCode;
+        const roomPath = `rooms/${roomCode}`;
+        const roomRef = doc(db, 'rooms', roomCode);
+        const cleanName = sanitizeSignalingName(displayName, 'Receiver');
+        const hasCam = Boolean(rawMediaStreamRef.current?.getVideoTracks().length);
+        const myId = participantIdRef.current;
+
+        let initialData: RoomDocumentData;
+        try {
+          initialData = await runTransaction(db, async (tx) => {
+            const snap = await tx.get(roomRef);
+            const data = snap.exists() ? (snap.data() as RoomDocumentData) : null;
+            const eligibility = evaluateRoomJoinEligibility(data, myId);
+            if (!eligibility.allowed) {
+              throw new JoinRejectedError(eligibility.error);
             }
+
+            tx.update(roomRef, {
+              status: 'connecting',
+              receiverId: myId,
+              receiverName: cleanName,
+              receiverMuted: isMicMutedRef.current,
+              receiverVideoOff: isCameraOffRef.current || !hasCam,
+              updatedAt: serverTimestamp(),
+            });
+
+            return data as RoomDocumentData;
+          });
+        } catch (err) {
+          if (err instanceof JoinRejectedError) {
+            setCallState((prev) => ({ ...prev, errorMessage: err.message }));
             return;
           }
 
-          const data = snap.data() as RoomDocumentData;
-
-          if (data.status === 'ended') {
-            if (!endedLocallyRef.current) {
-              cleanupSignalingListeners();
-              cleanupPeerConnection();
-              setCallState((prev) => ({
-                ...prev,
-                phase: 'ended',
-                errorMessage: 'The other person ended the call.',
-              }));
-              void purgeRoomDocuments(roomCode);
-            }
-            return;
-          }
-
-          setCallState((prev) => ({
-            ...prev,
-            remoteName: data.callerName || prev.remoteName,
-            remoteMuted: Boolean(data.callerMuted),
-            remoteVideoOff: Boolean(data.callerVideoOff),
-          }));
-
-          if (data.offer && !offerAppliedRef.current) {
-            offerAppliedRef.current = true;
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code)
+              : '';
+          if (code === 'permission-denied' || code === 'failed-precondition' || code === 'aborted') {
             try {
-              await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
-              for (const candidate of pendingIceRef.current) {
-                await pc.addIceCandidate(new RTCIceCandidate(candidate));
-              }
-              pendingIceRef.current = [];
-
-              const answer = await pc.createAnswer();
-              await pc.setLocalDescription(answer);
-              const validatedAnswer = validateSdpPayload(pc.localDescription ?? answer, 'answer');
-              if (validatedAnswer) {
-                await updateDoc(roomRef, {
-                  status: 'connected',
-                  answer: validatedAnswer,
-                  updatedAt: serverTimestamp(),
-                });
-              }
-              setCallState((prev) => ({ ...prev, phase: 'connected', errorMessage: null }));
-            } catch (err) {
-              if (!endedLocallyRef.current) {
-                handleFirestoreError(err, OperationType.UPDATE, roomPath);
-              }
+              const latestSnap = await getDoc(roomRef);
+              const eligibility = evaluateRoomJoinEligibility(
+                latestSnap.exists() ? (latestSnap.data() as RoomDocumentData) : null,
+                myId,
+              );
+              setCallState((prev) => ({
+                ...prev,
+                errorMessage: eligibility.allowed
+                  ? 'This call is full. Only 2 people can join a video call.'
+                  : eligibility.error,
+              }));
+              return;
+            } catch {
+              setCallState((prev) => ({
+                ...prev,
+                errorMessage: 'This call is full. Only 2 people can join a video call.',
+              }));
+              return;
             }
           }
-        },
-        (error) => {
-          if (!endedLocallyRef.current) {
-            handleFirestoreError(error, OperationType.GET, roomPath);
-          }
-        },
-      );
+
+          handleFirestoreError(err, OperationType.UPDATE, roomPath);
+        }
+
+        setCallState((prev) => ({
+          ...prev,
+          phase: 'connecting',
+          role: 'receiver',
+          roomCode,
+          localName: displayName.trim(),
+          remoteName: initialData.callerName || 'Caller',
+          remoteMuted: Boolean(initialData.callerMuted),
+          remoteVideoOff: Boolean(initialData.callerVideoOff),
+          durationSeconds: 0,
+          errorMessage: null,
+        }));
+
+        const pc = buildPeerConnection(roomCode, 'receiverCandidates');
+        subscribeToRemoteCandidates(roomCode, 'callerCandidates');
+
+        unsubRoomRef.current = onSnapshot(
+          roomRef,
+          async (snap) => {
+            if (!snap.exists()) {
+              if (!endedLocallyRef.current && callStateRef.current.phase !== 'lobby') {
+                cleanupSignalingListeners();
+                cleanupPeerConnection();
+                setCallState((prev) => ({
+                  ...prev,
+                  phase: 'ended',
+                  errorMessage: 'The other person ended the call.',
+                }));
+              }
+              return;
+            }
+
+            const data = snap.data() as RoomDocumentData;
+
+            if (data.receiverId && data.receiverId !== myId) {
+              cleanupSignalingListeners();
+              cleanupPeerConnection();
+              setCallState((prev) => ({
+                ...createInitialCallState(prev.localName),
+                errorMessage: 'This call is full. Only 2 people can join a video call.',
+              }));
+              return;
+            }
+
+            if (data.status === 'ended') {
+              if (!endedLocallyRef.current) {
+                cleanupSignalingListeners();
+                cleanupPeerConnection();
+                setCallState((prev) => ({
+                  ...prev,
+                  phase: 'ended',
+                  errorMessage: 'The other person ended the call.',
+                }));
+                void purgeRoomDocuments(roomCode);
+              }
+              return;
+            }
+
+            setCallState((prev) => ({
+              ...prev,
+              remoteName: data.callerName || prev.remoteName,
+              remoteMuted: Boolean(data.callerMuted),
+              remoteVideoOff: Boolean(data.callerVideoOff),
+            }));
+
+            if (data.offer && !offerAppliedRef.current) {
+              offerAppliedRef.current = true;
+              try {
+                await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+                for (const candidate of pendingIceRef.current) {
+                  await pc.addIceCandidate(new RTCIceCandidate(candidate));
+                }
+                pendingIceRef.current = [];
+
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                const validatedAnswer = validateSdpPayload(pc.localDescription ?? answer, 'answer');
+                if (validatedAnswer) {
+                  await updateDoc(roomRef, {
+                    status: 'connected',
+                    answer: validatedAnswer,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+                setCallState((prev) => ({ ...prev, phase: 'connected', errorMessage: null }));
+              } catch (err) {
+                if (!endedLocallyRef.current) {
+                  handleFirestoreError(err, OperationType.UPDATE, roomPath);
+                }
+              }
+            }
+          },
+          (error) => {
+            if (!endedLocallyRef.current) {
+              handleFirestoreError(error, OperationType.GET, roomPath);
+            }
+          },
+        );
+      } finally {
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
+      }
     },
     [
       acquireCameraAndMic,
@@ -831,6 +897,36 @@ export function useWebRTCCall() {
       if (prevPhase === 'waiting') {
         void purgeRoomDocuments(code);
       } else {
+        void updateDoc(doc(db, 'rooms', code), {
+          status: 'ended',
+          endedBy: role,
+          updatedAt: serverTimestamp(),
+        })
+          .catch(() => undefined)
+          .finally(() => {
+            window.setTimeout(() => {
+              void purgeRoomDocuments(code);
+            }, 600);
+          });
+      }
+    }
+  }, [cleanupPeerConnection, cleanupSignalingListeners, purgeRoomDocuments]);
+
+  const leaveCallToLobby = useCallback(() => {
+    const prevPhase = callStateRef.current.phase;
+    const code = callStateRef.current.roomCode;
+    const role = callStateRef.current.role ?? 'caller';
+
+    endedLocallyRef.current = true;
+    cleanupSignalingListeners();
+    cleanupPeerConnection();
+
+    setCallState((prev) => createInitialCallState(prev.localName));
+
+    if (code) {
+      if (prevPhase === 'waiting') {
+        void purgeRoomDocuments(code);
+      } else if (prevPhase === 'connecting' || prevPhase === 'connected') {
         void updateDoc(doc(db, 'rooms', code), {
           status: 'ended',
           endedBy: role,
@@ -886,10 +982,15 @@ export function useWebRTCCall() {
   const flipCamera = useCallback(async () => {
     const nextFacing = facingModeRef.current === 'user' ? 'environment' : 'user';
     facingModeRef.current = nextFacing;
-    setEffects((prev) => ({
-      ...prev,
-      isMirrored: nextFacing === 'user' ? !prev.isFaceFlipped : prev.isFaceFlipped,
-    }));
+    const prevEffects = effectsRef.current;
+    const nextEffects: VideoEffectsSettings = {
+      ...prevEffects,
+      isMirrored:
+        nextFacing === 'user'
+          ? !prevEffects.isFaceFlipped
+          : prevEffects.isFaceFlipped,
+    };
+    setEffects(nextEffects);
 
     if (navigator.mediaDevices?.getUserMedia) {
       try {
@@ -910,9 +1011,10 @@ export function useWebRTCCall() {
           if (sourceVideoRef.current) {
             sourceVideoRef.current.srcObject = rawMediaStreamRef.current;
             await sourceVideoRef.current.play().catch(() => undefined);
+            processorRef.current?.renderSingleFrameNow();
           }
-          if (!hasActiveVideoEffects(effectsRef.current) && pcRef.current) {
-            const videoSender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+          if (!hasActiveVideoEffects(nextEffects) && pcRef.current) {
+            const videoSender = findSenderByKind(pcRef.current, 'video');
             videoSender?.replaceTrack(newTrack).catch(() => undefined);
           }
         }
@@ -927,6 +1029,7 @@ export function useWebRTCCall() {
 
   return {
     callState,
+    isSubmitting,
     effects,
     setEffects,
     isMicMuted,
@@ -945,6 +1048,7 @@ export function useWebRTCCall() {
     createRoom,
     joinRoom,
     endCall,
+    leaveCallToLobby,
     returnToLobby,
     toggleMic,
     toggleCamera,

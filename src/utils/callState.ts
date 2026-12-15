@@ -151,3 +151,54 @@ export function sanitizeDisplayName(name: string, fallback: string): string {
   const cleaned = name.replace(/\s+/g, ' ').trim().slice(0, 24);
   return cleaned.length > 0 ? cleaned : fallback;
 }
+
+export interface RoomJoinSnapshot {
+  status?: string;
+  callerId?: string;
+  receiverId?: string;
+  receiverName?: string;
+}
+
+export type RoomJoinEligibility =
+  | { allowed: true }
+  | { allowed: false; reason: 'not-found' | 'ended' | 'full' | 'already-in-call'; error: string };
+
+export function evaluateRoomJoinEligibility(
+  roomData: RoomJoinSnapshot | null | undefined,
+  localParticipantId?: string,
+): RoomJoinEligibility {
+  if (!roomData) {
+    return {
+      allowed: false,
+      reason: 'not-found',
+      error: 'Room not found or call has already ended.',
+    };
+  }
+  if (roomData.status === 'ended') {
+    return {
+      allowed: false,
+      reason: 'ended',
+      error: 'Room not found or call has already ended.',
+    };
+  }
+  if (localParticipantId && roomData.callerId === localParticipantId) {
+    return {
+      allowed: false,
+      reason: 'already-in-call',
+      error: 'You created this room. Share the code with one other person to join.',
+    };
+  }
+  if (
+    roomData.status !== 'waiting' ||
+    Boolean(roomData.receiverId) ||
+    Boolean(roomData.receiverName)
+  ) {
+    return {
+      allowed: false,
+      reason: 'full',
+      error: 'This call is full. Only 2 people can join a video call.',
+    };
+  }
+  return { allowed: true };
+}
+

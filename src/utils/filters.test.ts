@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   AR_OVERLAY_PRESETS,
   BACKGROUND_PRESETS,
+  DEFAULT_EFFECTS_SETTINGS,
   INSTAGRAM_FILTERS,
   buildCanvasFilterString,
   getBackgroundById,
   getFilterById,
+  hasActiveVideoEffects,
 } from './filters';
 
 test('filter catalog includes 12 Instagram filters starting with Normal', () => {
@@ -33,3 +35,24 @@ test('buildCanvasFilterString combines filter, ring light, and beauty adjustment
   assert.ok(combined.includes('brightness(1.2)'));
   assert.ok(combined.includes('brightness(1.04)'));
 });
+
+test('hasActiveVideoEffects keeps preview and receiver left-to-right orientation synchronized', () => {
+  assert.equal(hasActiveVideoEffects(DEFAULT_EFFECTS_SETTINGS), true);
+  assert.equal(
+    hasActiveVideoEffects({
+      ...DEFAULT_EFFECTS_SETTINGS,
+      isMirrored: false,
+      isFaceFlipped: true,
+    }),
+    true,
+  );
+  assert.equal(
+    hasActiveVideoEffects({
+      ...DEFAULT_EFFECTS_SETTINGS,
+      isMirrored: false,
+      isFaceFlipped: false,
+    }),
+    false,
+  );
+});
+

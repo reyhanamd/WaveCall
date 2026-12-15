@@ -62,6 +62,10 @@ interface CallStageProps {
   onFlipCamera: () => void;
   onEndCall: () => void;
   processorRef: RefObject<VideoEffectsProcessor | null>;
+  showEffects?: boolean;
+  onShowEffectsChange?: (open: boolean) => void;
+  showAudioSheet?: boolean;
+  onShowAudioSheetChange?: (open: boolean) => void;
 }
 
 export function CallStage({
@@ -84,11 +88,27 @@ export function CallStage({
   onFlipCamera,
   onEndCall,
   processorRef,
+  showEffects: controlledShowEffects,
+  onShowEffectsChange,
+  showAudioSheet: controlledShowAudioSheet,
+  onShowAudioSheetChange,
 }: CallStageProps) {
   const [layoutMode, setLayoutMode] = useState<'pip' | 'split'>('pip');
   const [isSwapped, setIsSwapped] = useState(false);
-  const [showEffects, setShowEffects] = useState(false);
-  const [showAudioSheet, setShowAudioSheet] = useState(false);
+  const [internalShowEffects, setInternalShowEffects] = useState(false);
+  const [internalShowAudioSheet, setInternalShowAudioSheet] = useState(false);
+  const showEffects = controlledShowEffects ?? internalShowEffects;
+  const showAudioSheet = controlledShowAudioSheet ?? internalShowAudioSheet;
+
+  const setEffectsOpen = (open: boolean) => {
+    setInternalShowEffects(open);
+    onShowEffectsChange?.(open);
+  };
+
+  const setAudioSheetOpen = (open: boolean) => {
+    setInternalShowAudioSheet(open);
+    onShowAudioSheetChange?.(open);
+  };
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [pipPos, setPipPos] = useState<PipPoint | null>(null);
@@ -218,7 +238,7 @@ export function CallStage({
         setAudioNotice('Bluetooth audio routes automatically once paired.');
       }
     }
-    setShowAudioSheet(false);
+    setAudioSheetOpen(false);
   };
 
   const handleCopyCode = async () => {
@@ -565,8 +585,7 @@ export function CallStage({
               type="button"
               onClick={() => {
                 onRefreshAudioOutputs();
-                setShowAudioSheet((v) => !v);
-                setShowEffects(false);
+                setAudioSheetOpen(!showAudioSheet);
               }}
               aria-label={`Audio output: ${audioRouteLabel}. Change between Normal Call, Speaker, and Bluetooth`}
               aria-expanded={showAudioSheet}
@@ -582,8 +601,7 @@ export function CallStage({
             <button
               type="button"
               onClick={() => {
-                setShowEffects((v) => !v);
-                setShowAudioSheet(false);
+                setEffectsOpen(!showEffects);
               }}
               aria-label="Toggle filters and backgrounds"
               aria-expanded={showEffects}

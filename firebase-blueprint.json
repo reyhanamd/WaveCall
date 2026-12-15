@@ -10,6 +10,13 @@
           "enum": ["waiting", "connecting", "connected", "ended"],
           "description": "Lifecycle phase of the room signaling handshake."
         },
+        "callerId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+          "description": "Ephemeral session ID of the caller occupying slot 1."
+        },
         "callerName": {
           "type": "string",
           "minLength": 1,
@@ -23,6 +30,13 @@
         "callerVideoOff": {
           "type": "boolean",
           "description": "Whether the caller camera is currently turned off or unavailable."
+        },
+        "receiverId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+          "description": "Ephemeral session ID of the single receiver occupying slot 2."
         },
         "receiverName": {
           "type": "string",
@@ -62,7 +76,7 @@
           "description": "Server timestamp of the latest signaling update."
         }
       },
-      "required": ["status", "callerName", "callerMuted", "callerVideoOff", "createdAt", "updatedAt"]
+      "required": ["status", "callerId", "callerName", "callerMuted", "callerVideoOff", "createdAt", "updatedAt"]
     },
     "IceCandidate": {
       "title": "IceCandidate",

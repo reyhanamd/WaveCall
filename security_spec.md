@@ -7,6 +7,7 @@
 4. **Finite State Machine + Terminal Lock**: Room status transitions strictly follow `waiting -> connecting -> connected -> ended`. Once `status == 'ended'`, no further updates are permitted.
 5. **Master Gate on Subcollections**: ICE candidates under `/rooms/{roomId}/callerCandidates` and `/rooms/{roomId}/receiverCandidates` cannot be created or read unless the parent `/rooms/{roomId}` exists and is not `ended`.
 6. **Zero Saved Records**: Calling `endCall` deletes ICE candidate subcollections and the `/rooms/{roomId}` document so no call history or records persist.
+7. **Strict 2-Person Slot Locking**: Each room holds at most one immutable `callerId` (set at creation) and one immutable `receiverId` (claimed once via atomic transaction while `status == 'waiting'`), rejecting any third participant from joining or overwriting `receiverId`.
 
 ## 2. Adversarial Payloads ("Dirty Dozen")
 1. **Shadow/Ghost Field on Room Create**: `{ status: 'waiting', callerName: 'Maya', callerMuted: false, callerVideoOff: false, isAdmin: true, ... }` -> Rejected (`hasOnly` check).
