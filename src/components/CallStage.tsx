@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from 'react';
 import {
   Bluetooth,
   Check,
   Columns2,
   Copy,
+  FlipHorizontal2,
   Mic,
   MicOff,
   Phone,
@@ -25,6 +32,11 @@ import {
   type AudioRouteMode,
 } from '../utils/audioOutput';
 import { formatRoomCode } from '../utils/roomCode';
+import {
+  clampPipPosition,
+  getInitialPipPosition,
+  type PipPoint,
+} from '../utils/pipPosition';
 import type { VideoEffectsSettings } from '../utils/filters';
 import type { VideoEffectsProcessor } from '../utils/videoProcessor';
 import { LocalVideoView } from './LocalVideoView';
@@ -46,6 +58,7 @@ interface CallStageProps {
   onRefreshAudioOutputs: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onToggleFaceFlip: () => void;
   onFlipCamera: () => void;
   onEndCall: () => void;
   processorRef: RefObject<VideoEffectsProcessor | null>;
@@ -67,6 +80,7 @@ export function CallStage({
   onRefreshAudioOutputs,
   onToggleMic,
   onToggleCamera,
+  onToggleFaceFlip,
   onFlipCamera,
   onEndCall,
   processorRef,
@@ -77,6 +91,19 @@ export function CallStage({
   const [showAudioSheet, setShowAudioSheet] = useState(false);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [pipPos, setPipPos] = useState<PipPoint | null>(null);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const pipRef = useRef<HTMLButtonElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+    didDrag: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -89,6 +116,85 @@ export function CallStage({
       el.play().catch(() => undefined);
     });
   }, [remoteStream, layoutMode, isSwapped, callState.phase, audioRoute]);
+
+  // Initialize and keep draggable preview box within screen bounds on resize
+  useEffect(() => {
+    if (callState.phase === 'waiting' || layoutMode !== 'pip') return;
+
+    const updateBounds = () => {
+      const stage = stageRef.current;
+      const pip = pipRef.current;
+      if (!stage || !pip) return;
+      const stageRect = stage.getBoundingClientRect();
+      const pipRect = pip.getBoundingClientRect();
+      if (stageRect.width === 0 || pipRect.width === 0) return;
+
+      setPipPos((prev) =>
+        prev
+          ? clampPipPosition(prev, stageRect, pipRect)
+          : getInitialPipPosition(stageRect, pipRect),
+      );
+    };
+
+    updateBounds();
+    window.addEventListener('resize', updateBounds);
+    return () => window.removeEventListener('resize', updateBounds);
+  }, [callState.phase, layoutMode]);
+
+  const handlePipPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const stage = stageRef.current;
+    const pip = pipRef.current;
+    if (!stage || !pip) return;
+    const stageRect = stage.getBoundingClientRect();
+    const pipRect = pip.getBoundingClientRect();
+    const currentPos =
+      pipPos ?? getInitialPipPosition(stageRect, pipRect);
+
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: currentPos.x,
+      originY: currentPos.y,
+      didDrag: false,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePipPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+    if (!drag.didDrag && Math.hypot(dx, dy) > 6) {
+      drag.didDrag = true;
+    }
+
+    if (drag.didDrag && stageRef.current && pipRef.current) {
+      const nextPos = clampPipPosition(
+        { x: drag.originX + dx, y: drag.originY + dy },
+        stageRef.current.getBoundingClientRect(),
+        pipRef.current.getBoundingClientRect(),
+      );
+      setPipPos(nextPos);
+    }
+  };
+
+  const handlePipPointerEnd = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && drag.didDrag) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 150);
+    }
+    dragStateRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
 
   const handleSelectAudioRoute = async (mode: AudioRouteMode) => {
     onAudioRouteChange(mode);
@@ -184,7 +290,7 @@ export function CallStage({
       data-call-phase={callState.phase}
       className="relative flex h-dvh w-full flex-col overflow-hidden bg-slate-950"
     >
-      <div className="relative flex-1 overflow-hidden">
+      <div ref={stageRef} className="relative flex-1 overflow-hidden">
         {isWaiting ? (
           <div className="relative h-full w-full">
             <LocalVideoView
@@ -238,12 +344,31 @@ export function CallStage({
               )}
             </div>
 
-            {/* Floating Top-Right Local Video PiP */}
+            {/* Draggable Floating User Preview Box (move anywhere over screen, tap to swap) */}
             <button
+              ref={pipRef}
               type="button"
-              onClick={() => setIsSwapped((prev) => !prev)}
-              aria-label="Swap main video and floating preview"
-              className="group absolute right-3 top-18 z-20 aspect-[3/4] w-28 overflow-hidden rounded-2xl border-2 border-white bg-slate-900 shadow-xl transition-transform duration-150 active:scale-95 sm:right-6 sm:w-36"
+              data-testid="local-pip-box"
+              onPointerDown={handlePipPointerDown}
+              onPointerMove={handlePipPointerMove}
+              onPointerUp={handlePipPointerEnd}
+              onPointerCancel={handlePipPointerEnd}
+              onClick={() => {
+                if (suppressNextClickRef.current) {
+                  suppressNextClickRef.current = false;
+                  return;
+                }
+                setIsSwapped((prev) => !prev);
+              }}
+              aria-label="Drag to move preview box or tap to swap main video"
+              style={
+                pipPos
+                  ? { transform: `translate3d(${pipPos.x}px, ${pipPos.y}px, 0)` }
+                  : undefined
+              }
+              className={`group absolute z-20 aspect-[3/4] w-28 touch-none select-none overflow-hidden rounded-2xl border-2 border-white bg-slate-900 shadow-xl cursor-grab active:cursor-grabbing sm:w-36 ${
+                pipPos ? 'left-0 top-0' : 'right-3 top-18 sm:right-6'
+              }`}
             >
               {isSwapped ? (
                 renderRemoteVideoSurface()
@@ -258,7 +383,7 @@ export function CallStage({
                   label="Your floating video preview"
                 />
               )}
-              <span className="absolute bottom-1.5 left-1.5 rounded-md bg-white/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-900">
+              <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-white/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-900">
                 {isSwapped ? callState.remoteName : 'You'}
               </span>
             </button>
@@ -305,6 +430,15 @@ export function CallStage({
                 )}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={onFlipCamera}
+              aria-label="Switch front or back camera"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
 
             {!isWaiting && (
               <button
@@ -464,11 +598,16 @@ export function CallStage({
 
             <button
               type="button"
-              onClick={onFlipCamera}
-              aria-label="Flip or mirror camera"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-800 transition-colors hover:bg-slate-200 sm:h-12 sm:w-12"
+              onClick={onToggleFaceFlip}
+              aria-label="Swap camera left to right"
+              aria-pressed={effects.isFaceFlipped}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+                effects.isFaceFlipped
+                  ? 'bg-[#0095F6] text-white'
+                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
             >
-              <RefreshCw className="h-5 w-5" />
+              <FlipHorizontal2 className="h-5 w-5" />
             </button>
 
             <button

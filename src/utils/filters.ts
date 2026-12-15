@@ -270,6 +270,7 @@ export interface VideoEffectsSettings {
   beautyLevel: number; // 0 to 100
   ringLightLevel: number; // -30 to 40
   isMirrored: boolean;
+  isFaceFlipped: boolean;
   customBgDataUrl: string | null;
 }
 
@@ -280,6 +281,7 @@ export const DEFAULT_EFFECTS_SETTINGS: VideoEffectsSettings = {
   beautyLevel: 0,
   ringLightLevel: 0,
   isMirrored: true,
+  isFaceFlipped: false,
   customBgDataUrl: null,
 };
 

@@ -1,9 +1,11 @@
+import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
 import {
   buildCanvasFilterString,
   getBackgroundById,
   getFilterById,
   type VideoEffectsSettings,
 } from './filters';
+import { buildFeatheredAlphaMask } from './segmentationMask';
 
 interface Particle {
   x: number;
@@ -18,6 +20,18 @@ export class VideoEffectsProcessor {
   private outputCtx: CanvasRenderingContext2D;
   private fgCanvas: HTMLCanvasElement;
   private fgCtx: CanvasRenderingContext2D;
+  private segInputCanvas: HTMLCanvasElement;
+  private segInputCtx: CanvasRenderingContext2D;
+  private maskCanvas: HTMLCanvasElement;
+  private maskCtx: CanvasRenderingContext2D;
+  private maskImageData: ImageData | null = null;
+  private prevAlphaMask: Float32Array | null = null;
+
+  private segmenter: ImageSegmenter | null = null;
+  private segmenterPromise: Promise<void> | null = null;
+  private lastSegTimestamp = 0;
+  private isStopped = false;
+
   private bgImage: HTMLImageElement | null = null;
   private lastBgUrl: string | null = null;
   private timerId: number | null = null;
@@ -46,6 +60,20 @@ export class VideoEffectsProcessor {
     if (!fgCtx) throw new Error('Unable to acquire foreground 2D context');
     this.fgCtx = fgCtx;
 
+    this.segInputCanvas = document.createElement('canvas');
+    this.segInputCanvas.width = 256;
+    this.segInputCanvas.height = 192;
+    const segInCtx = this.segInputCanvas.getContext('2d');
+    if (!segInCtx) throw new Error('Unable to acquire segmentation input 2D context');
+    this.segInputCtx = segInCtx;
+
+    this.maskCanvas = document.createElement('canvas');
+    this.maskCanvas.width = 256;
+    this.maskCanvas.height = 192;
+    const mCtx = this.maskCanvas.getContext('2d');
+    if (!mCtx) throw new Error('Unable to acquire mask 2D context');
+    this.maskCtx = mCtx;
+
     this.particles = Array.from({ length: 16 }, (_, idx) => ({
       x: (idx * 0.062 + 0.04) % 1,
       y: (idx * 0.13 + 0.1) % 1,
@@ -65,6 +93,12 @@ export class VideoEffectsProcessor {
 
   updateSettings(next: VideoEffectsSettings): void {
     this.settings = { ...next };
+    if (next.backgroundId !== 'none') {
+      void this.ensureSegmenterLoaded();
+    } else {
+      this.prevAlphaMask = null;
+    }
+
     if (next.customBgDataUrl && next.customBgDataUrl !== this.lastBgUrl) {
       this.lastBgUrl = next.customBgDataUrl;
       const img = new Image();
@@ -76,6 +110,50 @@ export class VideoEffectsProcessor {
       this.lastBgUrl = null;
       this.bgImage = null;
     }
+  }
+
+  private async ensureSegmenterLoaded(): Promise<void> {
+    if (this.segmenter || this.segmenterPromise || this.isStopped) {
+      return this.segmenterPromise ?? undefined;
+    }
+
+    this.segmenterPromise = (async () => {
+      try {
+        const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+        let instance: ImageSegmenter | null = null;
+        try {
+          instance = await ImageSegmenter.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: '/mediapipe/selfie_segmenter.tflite',
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            outputCategoryMask: false,
+            outputConfidenceMasks: true,
+          });
+        } catch {
+          instance = await ImageSegmenter.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: '/mediapipe/selfie_segmenter.tflite',
+              delegate: 'CPU',
+            },
+            runningMode: 'VIDEO',
+            outputCategoryMask: false,
+            outputConfidenceMasks: true,
+          });
+        }
+
+        if (this.isStopped) {
+          instance.close();
+          return;
+        }
+        this.segmenter = instance;
+      } catch {
+        // Keep graceful fallback if WASM segmentation is unavailable
+      }
+    })();
+
+    return this.segmenterPromise;
   }
 
   getOutputStream(fps = 24): MediaStream {
@@ -97,6 +175,7 @@ export class VideoEffectsProcessor {
   }
 
   start(): void {
+    this.isStopped = false;
     if (this.timerId !== null) return;
     this.renderFrame();
     this.timerId = window.setInterval(() => {
@@ -107,6 +186,7 @@ export class VideoEffectsProcessor {
   }
 
   stop(): void {
+    this.isStopped = true;
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
       this.timerId = null;
@@ -115,6 +195,15 @@ export class VideoEffectsProcessor {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
     }
+    if (this.segmenter) {
+      try {
+        this.segmenter.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.segmenter = null;
+    }
+    this.prevAlphaMask = null;
     this.listeners.clear();
   }
 
@@ -153,7 +242,7 @@ export class VideoEffectsProcessor {
       this.settings.ringLightLevel,
     );
 
-    // 1. Background + Real Video Foreground Pass
+    // 1. Background + Real Person Segmentation Foreground Pass
     if (background.mode === 'none') {
       this.drawVideoTransformed(ctx, this.videoEl, w, h, filterCss);
     } else if (background.mode === 'blur') {
@@ -162,7 +251,7 @@ export class VideoEffectsProcessor {
           ? `blur(${background.blurRadius}px)`
           : `${filterCss} blur(${background.blurRadius}px)`;
       this.drawVideoTransformed(ctx, this.videoEl, w, h, blurCss);
-      this.compositeFeatheredLiveSubject(ctx, this.videoEl, w, h, filterCss);
+      this.compositeSegmentedPerson(ctx, this.videoEl, w, h, filterCss);
     } else {
       if (background.mode === 'custom' && this.bgImage) {
         ctx.save();
@@ -172,7 +261,7 @@ export class VideoEffectsProcessor {
       } else {
         this.drawGradientBackdrop(ctx, w, h, background.gradientStops, filterCss);
       }
-      this.compositeFeatheredLiveSubject(ctx, this.videoEl, w, h, filterCss);
+      this.compositeSegmentedPerson(ctx, this.videoEl, w, h, filterCss);
     }
 
     // 2. Beauty soft-focus bloom pass
@@ -224,13 +313,14 @@ export class VideoEffectsProcessor {
     ctx.restore();
   }
 
-  private compositeFeatheredLiveSubject(
+  private compositeSegmentedPerson(
     ctx: CanvasRenderingContext2D,
     video: HTMLVideoElement,
     w: number,
     h: number,
     filterCss: string,
   ): void {
+    // Draw the full-res filtered & mirrored camera frame into fgCanvas
     const fg = this.fgCtx;
     fg.save();
     fg.clearRect(0, 0, w, h);
@@ -242,23 +332,87 @@ export class VideoEffectsProcessor {
     this.drawImageCover(fg, video, w, h);
     fg.restore();
 
-    fg.save();
-    fg.globalCompositeOperation = 'destination-in';
-    const maskGrad = fg.createRadialGradient(
-      w * 0.5,
-      h * 0.52,
-      w * 0.16,
-      w * 0.5,
-      h * 0.54,
-      w * 0.44,
-    );
-    maskGrad.addColorStop(0, 'rgba(0,0,0,1)');
-    maskGrad.addColorStop(0.62, 'rgba(0,0,0,0.95)');
-    maskGrad.addColorStop(0.84, 'rgba(0,0,0,0.45)');
-    maskGrad.addColorStop(1, 'rgba(0,0,0,0)');
-    fg.fillStyle = maskGrad;
-    fg.fillRect(0, 0, w, h);
-    fg.restore();
+    let segmentedSuccessfully = false;
+
+    if (this.segmenter) {
+      // Feed clean un-filtered 256x192 frame (matching 4:3 crop & mirror) to segmenter
+      const sw = this.segInputCanvas.width;
+      const sh = this.segInputCanvas.height;
+      const segCtx = this.segInputCtx;
+      segCtx.save();
+      segCtx.clearRect(0, 0, sw, sh);
+      if (this.settings.isMirrored) {
+        segCtx.translate(sw, 0);
+        segCtx.scale(-1, 1);
+      }
+      this.drawImageCover(segCtx, video, sw, sh);
+      segCtx.restore();
+
+      const timestamp = Math.max(
+        this.lastSegTimestamp + 1,
+        Math.round(performance.now()),
+      );
+      this.lastSegTimestamp = timestamp;
+
+      try {
+        this.segmenter.segmentForVideo(this.segInputCanvas, timestamp, (result) => {
+          const masks = result.confidenceMasks;
+          if (!masks || masks.length === 0) return;
+          const personMask = masks.length > 1 ? masks[1] : masks[0];
+          const mw = personMask.width;
+          const mh = personMask.height;
+          if (mw === 0 || mh === 0) return;
+
+          if (
+            this.maskCanvas.width !== mw ||
+            this.maskCanvas.height !== mh ||
+            !this.maskImageData
+          ) {
+            this.maskCanvas.width = mw;
+            this.maskCanvas.height = mh;
+            this.maskImageData = this.maskCtx.createImageData(mw, mh);
+          }
+
+          const confidence = personMask.getAsFloat32Array();
+          this.prevAlphaMask = buildFeatheredAlphaMask(
+            confidence,
+            this.prevAlphaMask,
+            this.maskImageData.data,
+          );
+          this.maskCtx.putImageData(this.maskImageData, 0, 0);
+
+          fg.save();
+          fg.globalCompositeOperation = 'destination-in';
+          fg.filter = 'blur(2.5px)';
+          fg.drawImage(this.maskCanvas, 0, 0, w, h);
+          fg.restore();
+          segmentedSuccessfully = true;
+        });
+      } catch {
+        segmentedSuccessfully = false;
+      }
+    }
+
+    if (!segmentedSuccessfully) {
+      // Brief soft fallback only during the initial ~300ms model warmup
+      fg.save();
+      fg.globalCompositeOperation = 'destination-in';
+      const maskGrad = fg.createRadialGradient(
+        w * 0.5,
+        h * 0.52,
+        w * 0.16,
+        w * 0.5,
+        h * 0.54,
+        w * 0.44,
+      );
+      maskGrad.addColorStop(0, 'rgba(0,0,0,1)');
+      maskGrad.addColorStop(0.62, 'rgba(0,0,0,0.95)');
+      maskGrad.addColorStop(0.84, 'rgba(0,0,0,0.45)');
+      maskGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      fg.fillStyle = maskGrad;
+      fg.fillRect(0, 0, w, h);
+      fg.restore();
+    }
 
     ctx.drawImage(this.fgCanvas, 0, 0, w, h);
   }

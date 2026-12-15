@@ -61,7 +61,8 @@ export function hasActiveVideoEffects(effects: VideoEffectsSettings): boolean {
     effects.backgroundId !== 'none' ||
     effects.arOverlayId !== 'none' ||
     effects.beautyLevel > 0 ||
-    effects.ringLightLevel !== 0
+    effects.ringLightLevel !== 0 ||
+    effects.isFaceFlipped
   );
 }
 
@@ -874,13 +875,26 @@ export function useWebRTCCall() {
     });
   }, [syncPeerState]);
 
+  const toggleFaceFlip = useCallback(() => {
+    setEffects((prev) => ({
+      ...prev,
+      isMirrored: !prev.isMirrored,
+      isFaceFlipped: !prev.isFaceFlipped,
+    }));
+  }, []);
+
   const flipCamera = useCallback(async () => {
-    setEffects((prev) => ({ ...prev, isMirrored: !prev.isMirrored }));
+    const nextFacing = facingModeRef.current === 'user' ? 'environment' : 'user';
+    facingModeRef.current = nextFacing;
+    setEffects((prev) => ({
+      ...prev,
+      isMirrored: nextFacing === 'user' ? !prev.isFaceFlipped : prev.isFaceFlipped,
+    }));
+
     if (navigator.mediaDevices?.getUserMedia) {
-      facingModeRef.current = facingModeRef.current === 'user' ? 'environment' : 'user';
       try {
         const newStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: facingModeRef.current },
+          video: { facingMode: nextFacing },
           audio: false,
         });
         const oldVideoTracks = rawMediaStreamRef.current?.getVideoTracks() ?? [];
@@ -903,7 +917,7 @@ export function useWebRTCCall() {
           }
         }
       } catch {
-        // Single camera device; mirror flip still applies
+        // Single camera device; mirror orientation still applies
       }
     }
   }, []);
@@ -934,6 +948,7 @@ export function useWebRTCCall() {
     returnToLobby,
     toggleMic,
     toggleCamera,
+    toggleFaceFlip,
     flipCamera,
   };
 }

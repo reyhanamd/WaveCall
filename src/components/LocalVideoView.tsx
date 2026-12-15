@@ -65,7 +65,15 @@ export function LocalVideoView({
   }
 
   if (useEffectsCanvas) {
-    return <ProcessedVideoCanvas processorRef={processorRef} label={label} />;
+    return (
+      <div
+        data-mirrored={String(effects.isMirrored)}
+        data-face-flipped={String(effects.isFaceFlipped)}
+        className="h-full w-full"
+      >
+        <ProcessedVideoCanvas processorRef={processorRef} label={label} />
+      </div>
+    );
   }
 
   return (
@@ -76,6 +84,8 @@ export function LocalVideoView({
       playsInline
       aria-label={label}
       data-testid="local-real-video"
+      data-mirrored={String(effects.isMirrored)}
+      data-face-flipped={String(effects.isFaceFlipped)}
       className={`block h-full w-full object-cover ${
         effects.isMirrored ? '-scale-x-100' : ''
       }`}

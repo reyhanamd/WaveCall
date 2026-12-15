@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type RefObject } from 'react';
 import {
+  FlipHorizontal2,
   Mic,
   MicOff,
   RefreshCw,
@@ -34,6 +35,7 @@ interface LobbyViewProps {
   onRetryCamera: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onToggleFaceFlip: () => void;
   onFlipCamera: () => void;
   processorRef: RefObject<VideoEffectsProcessor | null>;
 }
@@ -57,6 +59,7 @@ export function LobbyView({
   onRetryCamera,
   onToggleMic,
   onToggleCamera,
+  onToggleFaceFlip,
   onFlipCamera,
   processorRef,
 }: LobbyViewProps) {
@@ -134,10 +137,24 @@ export function LobbyView({
                 <button
                   type="button"
                   onClick={onFlipCamera}
-                  aria-label="Flip or mirror camera"
+                  aria-label="Switch front or back camera"
                   className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white/90 text-slate-900 backdrop-blur-md transition-colors hover:bg-white"
                 >
                   <RefreshCw className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleFaceFlip}
+                  aria-label="Swap camera left to right"
+                  aria-pressed={effects.isFaceFlipped}
+                  className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+                    effects.isFaceFlipped
+                      ? 'bg-[#0095F6] text-white'
+                      : 'bg-white/90 text-slate-900 backdrop-blur-md hover:bg-white'
+                  }`}
+                >
+                  <FlipHorizontal2 className="h-4 w-4" />
                 </button>
               </div>
 
@@ -223,7 +240,7 @@ export function LobbyView({
               maxLength={24}
               value={localName}
               onChange={(e) => onLocalNameChange(e.target.value)}
-              placeholder={roleTab === 'caller' ? 'Optional (e.g. Maya)' : 'Optional (e.g. Liam)'}
+              placeholder={roleTab === 'caller' ? 'Optional (e.g. Tahreem)' : 'Optional (e.g. Liam)'}
               className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-200 bg-white px-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0095F6] focus:outline-none"
             />
           </div>

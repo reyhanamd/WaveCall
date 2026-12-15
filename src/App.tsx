@@ -30,6 +30,7 @@ export default function App() {
     returnToLobby,
     toggleMic,
     toggleCamera,
+    toggleFaceFlip,
     flipCamera,
   } = useWebRTCCall();
 
@@ -89,6 +90,7 @@ export default function App() {
           onRetryCamera={retryCamera}
           onToggleMic={toggleMic}
           onToggleCamera={toggleCamera}
+          onToggleFaceFlip={toggleFaceFlip}
           onFlipCamera={flipCamera}
           processorRef={processorRef}
         />
@@ -111,6 +113,7 @@ export default function App() {
           onRefreshAudioOutputs={refreshAudioOutputs}
           onToggleMic={toggleMic}
           onToggleCamera={toggleCamera}
+          onToggleFaceFlip={toggleFaceFlip}
           onFlipCamera={flipCamera}
           onEndCall={endCall}
           processorRef={processorRef}
