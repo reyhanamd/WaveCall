@@ -92,6 +92,33 @@ export function createInitialCallState(localName = ''): CallSessionState {
   };
 }
 
+export function createEndedCallState(
+  errorMessage: string | null = null,
+): CallSessionState {
+  return {
+    phase: 'ended',
+    role: null,
+    roomCode: null,
+    localName: '',
+    remoteName: '',
+    remoteMuted: false,
+    remoteVideoOff: false,
+    durationSeconds: 0,
+    errorMessage,
+  };
+}
+
+export function buildFirestoreRoomRestUrl(
+  projectId: string,
+  databaseId: string,
+  roomCode: string,
+  apiKey?: string,
+): string {
+  const safeDb = databaseId || '(default)';
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(safeDb)}/documents/rooms/${encodeURIComponent(roomCode)}`;
+  return apiKey ? `${base}?key=${encodeURIComponent(apiKey)}` : base;
+}
+
 export function formatCallDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const hrs = Math.floor(safe / 3600);

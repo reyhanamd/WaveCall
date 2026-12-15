@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useState, type FormEvent, type RefObject } from 'react';
 import {
   FlipHorizontal2,
   Mic,
@@ -75,6 +75,10 @@ export function LobbyView({
   const [internalShowEffects, setInternalShowEffects] = useState(false);
   const showEffects = controlledShowEffects ?? internalShowEffects;
 
+  useEffect(() => {
+    setJoinCode(initialJoinCode);
+  }, [initialJoinCode]);
+
   const setShowEffectsOpen = (open: boolean) => {
     setInternalShowEffects(open);
     onShowEffectsChange?.(open);
@@ -97,14 +101,14 @@ export function LobbyView({
   };
 
   return (
-    <main className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 lg:py-10">
-      <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-12">
-        {/* Real Camera Preview */}
+    <main className="mx-auto w-full max-w-5xl px-3.5 py-3.5 sm:px-6 sm:py-6 lg:py-10">
+      <div className="grid grid-cols-1 items-center gap-4 sm:gap-6 lg:grid-cols-12 lg:gap-12">
+        {/* Real Camera Preview (auto-fits device height & shape) */}
         <section
           aria-label="Camera preview"
-          className="flex flex-col gap-3 lg:col-span-7"
+          className="flex flex-col gap-2.5 sm:gap-3 lg:col-span-7"
         >
-          <div className="relative aspect-[4/3] w-full overflow-hidden rounded-3xl bg-slate-900">
+          <div className="relative aspect-[4/3] max-h-[38dvh] w-full overflow-hidden rounded-2xl bg-slate-950 sm:max-h-[48dvh] sm:rounded-3xl lg:max-h-none">
             <LocalVideoView
               localMediaStream={localMediaStream}
               effects={effects}
@@ -116,20 +120,20 @@ export function LobbyView({
             />
 
             {/* Single-row pre-call controls */}
-            <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/60 via-black/20 to-transparent px-4 py-3.5">
-              <div className="flex items-center gap-2">
+            <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/60 via-black/20 to-transparent px-3 py-2.5 sm:gap-2 sm:px-4 sm:py-3.5">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={onToggleMic}
                   aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
                   aria-pressed={isMicMuted}
-                  className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-11 sm:w-11 ${
                     isMicMuted
                       ? 'bg-red-500 text-white'
                       : 'bg-white/90 text-slate-900 backdrop-blur-md hover:bg-white'
                   }`}
                 >
-                  {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                  {isMicMuted ? <MicOff className="h-4 w-4 sm:h-5 sm:w-5" /> : <Mic className="h-4 w-4 sm:h-5 sm:w-5" />}
                 </button>
 
                 <button
@@ -137,20 +141,20 @@ export function LobbyView({
                   onClick={onToggleCamera}
                   aria-label={isCameraOff ? 'Turn camera on' : 'Turn camera off'}
                   aria-pressed={isCameraOff}
-                  className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-11 sm:w-11 ${
                     isCameraOff
                       ? 'bg-red-500 text-white'
                       : 'bg-white/90 text-slate-900 backdrop-blur-md hover:bg-white'
                   }`}
                 >
-                  {isCameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                  {isCameraOff ? <VideoOff className="h-4 w-4 sm:h-5 sm:w-5" /> : <Video className="h-4 w-4 sm:h-5 sm:w-5" />}
                 </button>
 
                 <button
                   type="button"
                   onClick={onFlipCamera}
                   aria-label="Switch front or back camera"
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white/90 text-slate-900 backdrop-blur-md transition-colors hover:bg-white"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-slate-900 backdrop-blur-md transition-colors hover:bg-white sm:h-11 sm:w-11"
                 >
                   <RefreshCw className="h-4 w-4" />
                 </button>
@@ -160,7 +164,7 @@ export function LobbyView({
                   onClick={onToggleFaceFlip}
                   aria-label="Swap camera left to right"
                   aria-pressed={effects.isFaceFlipped}
-                  className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-11 sm:w-11 ${
                     effects.isFaceFlipped
                       ? 'bg-[#0095F6] text-white'
                       : 'bg-white/90 text-slate-900 backdrop-blur-md hover:bg-white'
@@ -175,7 +179,7 @@ export function LobbyView({
                 onClick={() => setShowEffectsOpen(!showEffects)}
                 aria-expanded={showEffects}
                 aria-label="Toggle filters and backgrounds"
-                className={`inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-xs font-semibold backdrop-blur-md transition-colors ${
+                className={`inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs font-semibold backdrop-blur-md transition-colors sm:h-11 sm:px-4 ${
                   showEffects
                     ? 'bg-[#0095F6] text-white'
                     : 'bg-white/90 text-slate-900 hover:bg-white'
@@ -197,10 +201,10 @@ export function LobbyView({
           aria-label="Start or join a video call"
           className="flex flex-col lg:col-span-5"
         >
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl [text-wrap:balance]">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl lg:text-3xl [text-wrap:balance]">
             Video Call
           </h1>
-          <p className="mt-1.5 text-sm text-slate-500">
+          <p className="mt-1 text-xs text-slate-500 sm:mt-1.5 sm:text-sm">
             Create a room code or enter a code to join.
           </p>
 
@@ -208,7 +212,7 @@ export function LobbyView({
           <div
             role="tablist"
             aria-label="Call role"
-            className="mt-6 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+            className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 sm:mt-6"
           >
             <button
               type="button"
@@ -239,7 +243,7 @@ export function LobbyView({
           </div>
 
           {/* Name Input */}
-          <div className="mt-5">
+          <div className="mt-4 sm:mt-5">
             <label
               htmlFor="display-name-input"
               className="block text-xs font-medium text-slate-600"
@@ -253,7 +257,7 @@ export function LobbyView({
               value={localName}
               onChange={(e) => onLocalNameChange(e.target.value)}
               placeholder={roleTab === 'caller' ? 'Optional (e.g. Tahreem)' : 'Optional (e.g. Reyhan)'}
-              className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-200 bg-white px-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0095F6] focus:outline-none"
+              className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0095F6] focus:outline-none sm:min-h-[48px] sm:px-4"
             />
           </div>
 

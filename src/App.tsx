@@ -60,6 +60,7 @@ export default function App() {
   const [roleTab, setRoleTab] = useState<LobbyRoleTab>(
     initialLocation.route === 'join' ? 'receiver' : 'caller',
   );
+  const [joinCodePrefill, setJoinCodePrefill] = useState(initialLocation.code);
   const [overlayPanel, setOverlayPanel] = useState<OverlayPanel>('none');
 
   const inCallStage =
@@ -71,7 +72,7 @@ export default function App() {
   const prevPhaseRef = useRef(callState.phase);
   const roleTabRef = useRef(roleTab);
   const overlayPanelRef = useRef(overlayPanel);
-  const initialCodeRef = useRef(initialLocation.code);
+  const joinCodePrefillRef = useRef(joinCodePrefill);
 
   useEffect(() => {
     callPhaseRef.current = callState.phase;
@@ -84,6 +85,10 @@ export default function App() {
   useEffect(() => {
     overlayPanelRef.current = overlayPanel;
   }, [overlayPanel]);
+
+  useEffect(() => {
+    joinCodePrefillRef.current = joinCodePrefill;
+  }, [joinCodePrefill]);
 
   // Initialize history state & fallback unavailable URLs to Home on mount
   useEffect(() => {
@@ -102,7 +107,7 @@ export default function App() {
     }
   }, [initialLocation]);
 
-  // Sync call lifecycle transitions with browser history so phone Back works cleanly
+  // Sync call lifecycle transitions with browser history and wipe any URL room code on call start/end
   useEffect(() => {
     const prev = prevPhaseRef.current;
     const next = callState.phase;
@@ -113,12 +118,16 @@ export default function App() {
 
     if (!wasInCall && isNowInCall) {
       setOverlayPanel('none');
-      if (window.location.pathname !== '/call') {
-        window.history.pushState({ route: 'call', panel: 'none' }, '', '/call');
+      setJoinCodePrefill('');
+      joinCodePrefillRef.current = '';
+      if (window.location.pathname !== '/call' || window.location.search !== '') {
+        window.history.pushState({ route: 'call', panel: 'none', code: '' }, '', '/call');
       }
     } else if (wasInCall && next === 'ended') {
       setOverlayPanel('none');
-      window.history.replaceState({ route: 'ended', panel: 'none' }, '', '/ended');
+      setJoinCodePrefill('');
+      joinCodePrefillRef.current = '';
+      window.history.replaceState({ route: 'ended', panel: 'none', code: '' }, '', '/ended');
     }
   }, [callState.phase]);
 
@@ -142,6 +151,8 @@ export default function App() {
         } else if (hasEndedCall) {
           returnToLobby();
         }
+        setJoinCodePrefill('');
+        joinCodePrefillRef.current = '';
         setRoleTab('caller');
         setOverlayPanel('none');
         window.history.replaceState({ route: 'home', panel: 'none', code: '' }, '', '/');
@@ -153,8 +164,15 @@ export default function App() {
       if (resolved.route === 'home' || resolved.route === 'join') {
         if (hasActiveCall) {
           leaveCallToLobby();
+          setJoinCodePrefill('');
+          joinCodePrefillRef.current = '';
         } else if (hasEndedCall) {
           returnToLobby();
+          setJoinCodePrefill('');
+          joinCodePrefillRef.current = '';
+        }
+        if (resolved.route === 'join' && !joinCodePrefillRef.current && window.location.search !== '') {
+          window.history.replaceState({ route: 'join', panel: 'none', code: '' }, '', '/join');
         }
         setRoleTab(resolved.route === 'join' ? 'receiver' : 'caller');
         setOverlayPanel(histState.panel);
@@ -176,7 +194,7 @@ export default function App() {
       setRoleTab(nextTab);
       setOverlayPanel('none');
       const nextRoute: AppRoute = nextTab === 'receiver' ? 'join' : 'home';
-      const code = nextRoute === 'join' ? initialCodeRef.current : '';
+      const code = nextRoute === 'join' ? joinCodePrefillRef.current : '';
       window.history.pushState(
         { route: nextRoute, panel: 'none', code },
         '',
@@ -195,7 +213,7 @@ export default function App() {
           : roleTabRef.current === 'receiver'
             ? 'join'
             : 'home';
-      const code = activeRoute === 'join' ? initialCodeRef.current : '';
+      const code = activeRoute === 'join' ? joinCodePrefillRef.current : '';
 
       if (open) {
         if (overlayPanelRef.current === 'none') {
@@ -230,6 +248,8 @@ export default function App() {
       if (wasEnded) {
         returnToLobby();
       }
+      setJoinCodePrefill('');
+      joinCodePrefillRef.current = '';
       setRoleTab('caller');
       setOverlayPanel('none');
       if (window.location.pathname !== '/' || window.location.search !== '') {
@@ -247,17 +267,17 @@ export default function App() {
     <div className="min-h-dvh bg-[#FAFAFA] text-slate-900">
       {!inCallStage && (
         <header className="border-b border-slate-200/80 bg-white">
-          <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="mx-auto flex h-12 max-w-5xl items-center justify-between gap-3 px-3.5 sm:h-14 sm:px-6">
             <a
               href="/"
               onClick={handleNavigateHome}
-              className="flex shrink-0 items-center gap-2.5 whitespace-nowrap text-lg font-bold tracking-tight text-slate-900"
+              className="flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-bold tracking-tight text-slate-900 sm:gap-2.5 sm:text-lg"
             >
-              <WaveCallLogo size={30} />
+              <WaveCallLogo size={26} />
               <span>WaveCall</span>
             </a>
 
-            <span className="text-xs text-slate-400">
+            <span className="text-[11px] text-slate-400 sm:text-xs">
               Private · Nothing saved
             </span>
           </div>
@@ -268,7 +288,7 @@ export default function App() {
         <LobbyView
           roleTab={roleTab}
           onRoleTabChange={handleRoleTabChange}
-          initialJoinCode={initialLocation.code}
+          initialJoinCode={joinCodePrefill}
           localName={callState.localName}
           onLocalNameChange={setLocalName}
           errorMessage={callState.errorMessage}
@@ -323,8 +343,6 @@ export default function App() {
 
       {callState.phase === 'ended' && (
         <CallEndedView
-          remoteName={callState.remoteName}
-          durationSeconds={callState.durationSeconds}
           endReason={callState.errorMessage}
           onReturnToLobby={() => handleNavigateHome()}
         />

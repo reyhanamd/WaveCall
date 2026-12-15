@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { buildFirestoreRoomRestUrl } from './utils/callState';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -64,3 +65,17 @@ async function testConnection() {
 }
 
 void testConnection();
+
+export function deleteRoomKeepalive(roomCode: string): void {
+  if (!roomCode || typeof fetch !== 'function') return;
+  const url = buildFirestoreRoomRestUrl(
+    firebaseConfig.projectId,
+    firebaseConfig.firestoreDatabaseId,
+    roomCode,
+    firebaseConfig.apiKey,
+  );
+  void fetch(url, {
+    method: 'DELETE',
+    keepalive: true,
+  }).catch(() => undefined);
+}

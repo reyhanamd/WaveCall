@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { useResponsiveVideoFit } from '../hooks/useResponsiveVideoFit';
 import type { VideoEffectsProcessor } from '../utils/videoProcessor';
 
 interface ProcessedVideoCanvasProps {
@@ -12,7 +13,9 @@ export function ProcessedVideoCanvas({
   className = '',
   label = 'Local camera preview',
 }: ProcessedVideoCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { fitMode } = useResponsiveVideoFit(containerRef, displayCanvasRef, [processorRef]);
 
   useEffect(() => {
     let unsubscribe: (() => void) | null = null;
@@ -52,11 +55,16 @@ export function ProcessedVideoCanvas({
   }, [processorRef]);
 
   return (
-    <canvas
-      ref={displayCanvasRef}
-      aria-label={label}
-      data-testid="local-processed-canvas"
-      className={`block h-full w-full object-cover ${className}`}
-    />
+    <div ref={containerRef} className="h-full w-full overflow-hidden bg-slate-950">
+      <canvas
+        ref={displayCanvasRef}
+        aria-label={label}
+        data-testid="local-processed-canvas"
+        data-fit-mode={fitMode}
+        className={`block h-full w-full ${
+          fitMode === 'contain' ? 'object-contain' : 'object-cover'
+        } ${className}`}
+      />
+    </div>
   );
 }

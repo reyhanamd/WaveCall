@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildFirestoreRoomRestUrl,
+  createEndedCallState,
   createInitialCallState,
   evaluateRoomJoinEligibility,
   formatCallDuration,
@@ -16,6 +18,25 @@ test('createInitialCallState initializes ephemeral lobby state', () => {
   assert.equal(state.roomCode, null);
   assert.equal(state.localName, 'Alex');
   assert.equal(state.durationSeconds, 0);
+});
+
+test('createEndedCallState permanently wipes all participant names, room code, role, and duration', () => {
+  const ended = createEndedCallState('The other person ended the call.');
+  assert.equal(ended.phase, 'ended');
+  assert.equal(ended.role, null);
+  assert.equal(ended.roomCode, null);
+  assert.equal(ended.localName, '');
+  assert.equal(ended.remoteName, '');
+  assert.equal(ended.remoteMuted, false);
+  assert.equal(ended.remoteVideoOff, false);
+  assert.equal(ended.durationSeconds, 0);
+  assert.equal(ended.errorMessage, 'The other person ended the call.');
+
+  const url = buildFirestoreRoomRestUrl('proj-1', 'db-1', 'M54B8M', 'key-1');
+  assert.equal(
+    url,
+    'https://firestore.googleapis.com/v1/projects/proj-1/databases/db-1/documents/rooms/M54B8M?key=key-1',
+  );
 });
 
 test('formatCallDuration formats seconds as MM:SS and HH:MM:SS', () => {

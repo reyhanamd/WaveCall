@@ -1,16 +1,11 @@
 import { PhoneOff } from 'lucide-react';
-import { formatCallDuration } from '../utils/callState';
 
 interface CallEndedViewProps {
-  remoteName: string;
-  durationSeconds: number;
   endReason: string | null;
   onReturnToLobby: () => void;
 }
 
 export function CallEndedView({
-  remoteName,
-  durationSeconds,
   endReason,
   onReturnToLobby,
 }: CallEndedViewProps) {
@@ -23,15 +18,11 @@ export function CallEndedView({
 
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Call ended</h1>
         <p className="mt-2 text-sm text-slate-500">
-          {endReason || `Your video call with ${remoteName} has ended.`}
+          {endReason || 'Your video call has ended.'}
         </p>
 
-        <p className="mt-4 font-mono text-sm font-semibold tabular-nums text-slate-700">
-          {formatCallDuration(durationSeconds)}
-        </p>
-
-        <p className="mt-2 text-xs text-slate-400">
-          No recording or call history was saved.
+        <p className="mt-3 text-xs text-slate-400">
+          All call data has been permanently deleted from this page and the database.
         </p>
 
         <button

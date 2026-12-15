@@ -1,11 +1,13 @@
 import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
 import {
   buildCanvasFilterString,
+  DEFAULT_EFFECTS_SETTINGS,
   getBackgroundById,
   getFilterById,
   type VideoEffectsSettings,
 } from './filters';
 import { buildFeatheredAlphaMask } from './segmentationMask';
+import { computeMatchedCanvasSize } from './videoLayout';
 
 interface Particle {
   x: number;
@@ -211,20 +213,55 @@ export class VideoEffectsProcessor {
     this.renderFrame();
   }
 
+  clearSessionData(): void {
+    this.settings = { ...DEFAULT_EFFECTS_SETTINGS };
+    this.bgImage = null;
+    this.lastBgUrl = null;
+    this.prevAlphaMask = null;
+    this.maskImageData = null;
+    this.outputCtx.clearRect(0, 0, this.outputCanvas.width, this.outputCanvas.height);
+    this.fgCtx.clearRect(0, 0, this.fgCanvas.width, this.fgCanvas.height);
+    this.segInputCtx.clearRect(0, 0, this.segInputCanvas.width, this.segInputCanvas.height);
+    this.maskCtx.clearRect(0, 0, this.maskCanvas.width, this.maskCanvas.height);
+  }
+
+  private syncCanvasDimensionsToVideo(video: HTMLVideoElement): void {
+    const out = computeMatchedCanvasSize(video.videoWidth, video.videoHeight, 640);
+    if (this.outputCanvas.width !== out.width || this.outputCanvas.height !== out.height) {
+      this.outputCanvas.width = out.width;
+      this.outputCanvas.height = out.height;
+      this.fgCanvas.width = out.width;
+      this.fgCanvas.height = out.height;
+    }
+
+    const seg = computeMatchedCanvasSize(video.videoWidth, video.videoHeight, 256);
+    if (this.segInputCanvas.width !== seg.width || this.segInputCanvas.height !== seg.height) {
+      this.segInputCanvas.width = seg.width;
+      this.segInputCanvas.height = seg.height;
+      this.prevAlphaMask = null;
+      this.maskImageData = null;
+    }
+  }
+
   private renderFrame(): void {
     const ctx = this.outputCtx;
-    const w = this.outputCanvas.width;
-    const h = this.outputCanvas.height;
     const elapsedSec = (performance.now() - this.startTime) / 1000;
-
-    ctx.save();
-    ctx.clearRect(0, 0, w, h);
 
     const hasLiveVideo =
       !this.isVideoMuted &&
       this.videoEl !== null &&
       this.videoEl.readyState >= 2 &&
       this.videoEl.videoWidth > 0;
+
+    if (hasLiveVideo && this.videoEl) {
+      this.syncCanvasDimensionsToVideo(this.videoEl);
+    }
+
+    const w = this.outputCanvas.width;
+    const h = this.outputCanvas.height;
+
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
 
     if (!hasLiveVideo || !this.videoEl) {
       ctx.fillStyle = '#0f172a';

@@ -13,10 +13,17 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  db,
+  deleteRoomKeepalive,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
+import {
+  createEndedCallState,
   createInitialCallState,
   evaluateRoomJoinEligibility,
   sanitizeDisplayName,
@@ -41,6 +48,7 @@ import {
   validateSdpPayload,
 } from '../utils/roomSignalingValidation';
 import { VideoEffectsProcessor } from '../utils/videoProcessor';
+import { getPreferredCameraVideoConstraints } from '../utils/videoLayout';
 
 export { hasActiveVideoEffects };
 
@@ -122,6 +130,7 @@ export function useWebRTCCall() {
   const offerAppliedRef = useRef(false);
   const answerAppliedRef = useRef(false);
   const endedLocallyRef = useRef(false);
+  const activeRoomCodeRef = useRef<string | null>(null);
 
   useEffect(() => {
     callStateRef.current = callState;
@@ -198,8 +207,13 @@ export function useWebRTCCall() {
       }
 
       try {
+        const videoConstraints = getPreferredCameraVideoConstraints(
+          facingMode,
+          window.innerWidth,
+          window.innerHeight,
+        );
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode },
+          video: videoConstraints,
           audio: true,
         });
 
@@ -282,18 +296,41 @@ export function useWebRTCCall() {
 
   const purgeRoomDocuments = useCallback(async (roomCode: string) => {
     try {
-      const [callerCands, receiverCands] = await Promise.all([
-        getDocs(query(collection(db, 'rooms', roomCode, 'callerCandidates'), limit(100))),
-        getDocs(query(collection(db, 'rooms', roomCode, 'receiverCandidates'), limit(100))),
-      ]);
-      await Promise.all([
-        ...callerCands.docs.map((d) => deleteDoc(d.ref).catch(() => undefined)),
-        ...receiverCands.docs.map((d) => deleteDoc(d.ref).catch(() => undefined)),
-      ]);
+      for (const subcollection of ['callerCandidates', 'receiverCandidates'] as const) {
+        while (true) {
+          const snap = await getDocs(
+            query(collection(db, 'rooms', roomCode, subcollection), limit(100)),
+          );
+          if (snap.empty) break;
+          const batch = writeBatch(db);
+          snap.docs.forEach((candidateDoc) => {
+            batch.delete(candidateDoc.ref);
+          });
+          await batch.commit().catch(() => undefined);
+          if (snap.size < 100) break;
+        }
+      }
       await deleteDoc(doc(db, 'rooms', roomCode)).catch(() => undefined);
     } catch {
       // Room may already be deleted by the other peer
+    } finally {
+      if (activeRoomCodeRef.current === roomCode) {
+        activeRoomCodeRef.current = null;
+      }
     }
+  }, []);
+
+  const wipeLocalSessionData = useCallback(() => {
+    setEffects({ ...DEFAULT_EFFECTS_SETTINGS });
+    processorRef.current?.clearSessionData();
+    setIsMicMuted(false);
+    setIsCameraOff(false);
+    setAudioRoute('speaker');
+    facingModeRef.current = 'user';
+    rawMediaStreamRef.current?.getTracks().forEach((t) => {
+      t.enabled = true;
+    });
+    participantIdRef.current = createEphemeralParticipantId();
   }, []);
 
   // Initialize real camera + audio & VideoEffectsProcessor once
@@ -316,16 +353,19 @@ export function useWebRTCCall() {
     };
     navigator.mediaDevices?.addEventListener?.('devicechange', handleDeviceChange);
 
-    const handlePageHide = () => {
-      const code = callStateRef.current.roomCode;
-      if (code && !endedLocallyRef.current) {
+    const handleUnload = () => {
+      const code = activeRoomCodeRef.current ?? callStateRef.current.roomCode;
+      if (code) {
+        deleteRoomKeepalive(code);
         void purgeRoomDocuments(code);
       }
     };
-    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
 
     return () => {
-      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
       navigator.mediaDevices?.removeEventListener?.('devicechange', handleDeviceChange);
       processor.stop();
       rawMediaStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -563,6 +603,7 @@ export function useWebRTCCall() {
           handleFirestoreError(err, OperationType.CREATE, roomPath);
         }
 
+        activeRoomCodeRef.current = roomCode;
         setCallState((prev) => ({
           ...prev,
           phase: 'waiting',
@@ -580,11 +621,9 @@ export function useWebRTCCall() {
               if (!endedLocallyRef.current && callStateRef.current.phase !== 'lobby') {
                 cleanupSignalingListeners();
                 cleanupPeerConnection();
-                setCallState((prev) => ({
-                  ...prev,
-                  phase: 'ended',
-                  errorMessage: 'The other person ended the call.',
-                }));
+                wipeLocalSessionData();
+                activeRoomCodeRef.current = null;
+                setCallState(createEndedCallState('The other person ended the call.'));
               }
               return;
             }
@@ -595,11 +634,8 @@ export function useWebRTCCall() {
               if (!endedLocallyRef.current) {
                 cleanupSignalingListeners();
                 cleanupPeerConnection();
-                setCallState((prev) => ({
-                  ...prev,
-                  phase: 'ended',
-                  errorMessage: 'The other person ended the call.',
-                }));
+                wipeLocalSessionData();
+                setCallState(createEndedCallState('The other person ended the call.'));
                 void purgeRoomDocuments(roomCode);
               }
               return;
@@ -675,6 +711,7 @@ export function useWebRTCCall() {
       cleanupSignalingListeners,
       purgeRoomDocuments,
       subscribeToRemoteCandidates,
+      wipeLocalSessionData,
     ],
   );
 
@@ -764,6 +801,7 @@ export function useWebRTCCall() {
           handleFirestoreError(err, OperationType.UPDATE, roomPath);
         }
 
+        activeRoomCodeRef.current = roomCode;
         setCallState((prev) => ({
           ...prev,
           phase: 'connecting',
@@ -787,11 +825,9 @@ export function useWebRTCCall() {
               if (!endedLocallyRef.current && callStateRef.current.phase !== 'lobby') {
                 cleanupSignalingListeners();
                 cleanupPeerConnection();
-                setCallState((prev) => ({
-                  ...prev,
-                  phase: 'ended',
-                  errorMessage: 'The other person ended the call.',
-                }));
+                wipeLocalSessionData();
+                activeRoomCodeRef.current = null;
+                setCallState(createEndedCallState('The other person ended the call.'));
               }
               return;
             }
@@ -801,10 +837,12 @@ export function useWebRTCCall() {
             if (data.receiverId && data.receiverId !== myId) {
               cleanupSignalingListeners();
               cleanupPeerConnection();
-              setCallState((prev) => ({
-                ...createInitialCallState(prev.localName),
+              wipeLocalSessionData();
+              activeRoomCodeRef.current = null;
+              setCallState({
+                ...createInitialCallState(''),
                 errorMessage: 'This call is full. Only 2 people can join a video call.',
-              }));
+              });
               return;
             }
 
@@ -812,11 +850,8 @@ export function useWebRTCCall() {
               if (!endedLocallyRef.current) {
                 cleanupSignalingListeners();
                 cleanupPeerConnection();
-                setCallState((prev) => ({
-                  ...prev,
-                  phase: 'ended',
-                  errorMessage: 'The other person ended the call.',
-                }));
+                wipeLocalSessionData();
+                setCallState(createEndedCallState('The other person ended the call.'));
                 void purgeRoomDocuments(roomCode);
               }
               return;
@@ -874,24 +909,25 @@ export function useWebRTCCall() {
       cleanupSignalingListeners,
       purgeRoomDocuments,
       subscribeToRemoteCandidates,
+      wipeLocalSessionData,
     ],
   );
 
   const endCall = useCallback(() => {
     const prevPhase = callStateRef.current.phase;
-    const code = callStateRef.current.roomCode;
+    const code = activeRoomCodeRef.current ?? callStateRef.current.roomCode;
     const role = callStateRef.current.role ?? 'caller';
 
     endedLocallyRef.current = true;
     cleanupSignalingListeners();
     cleanupPeerConnection();
+    wipeLocalSessionData();
 
-    setCallState((prev) => ({
-      ...prev,
-      phase: 'ended',
-      errorMessage:
+    setCallState(
+      createEndedCallState(
         prevPhase === 'waiting' ? 'Call cancelled before anyone joined.' : null,
-    }));
+      ),
+    );
 
     if (code) {
       if (prevPhase === 'waiting') {
@@ -904,24 +940,28 @@ export function useWebRTCCall() {
         })
           .catch(() => undefined)
           .finally(() => {
-            window.setTimeout(() => {
-              void purgeRoomDocuments(code);
-            }, 600);
+            void purgeRoomDocuments(code);
           });
       }
     }
-  }, [cleanupPeerConnection, cleanupSignalingListeners, purgeRoomDocuments]);
+  }, [
+    cleanupPeerConnection,
+    cleanupSignalingListeners,
+    purgeRoomDocuments,
+    wipeLocalSessionData,
+  ]);
 
   const leaveCallToLobby = useCallback(() => {
     const prevPhase = callStateRef.current.phase;
-    const code = callStateRef.current.roomCode;
+    const code = activeRoomCodeRef.current ?? callStateRef.current.roomCode;
     const role = callStateRef.current.role ?? 'caller';
 
     endedLocallyRef.current = true;
     cleanupSignalingListeners();
     cleanupPeerConnection();
+    wipeLocalSessionData();
 
-    setCallState((prev) => createInitialCallState(prev.localName));
+    setCallState(createInitialCallState(''));
 
     if (code) {
       if (prevPhase === 'waiting') {
@@ -934,20 +974,33 @@ export function useWebRTCCall() {
         })
           .catch(() => undefined)
           .finally(() => {
-            window.setTimeout(() => {
-              void purgeRoomDocuments(code);
-            }, 600);
+            void purgeRoomDocuments(code);
           });
       }
     }
-  }, [cleanupPeerConnection, cleanupSignalingListeners, purgeRoomDocuments]);
+  }, [
+    cleanupPeerConnection,
+    cleanupSignalingListeners,
+    purgeRoomDocuments,
+    wipeLocalSessionData,
+  ]);
 
   const returnToLobby = useCallback(() => {
+    const code = activeRoomCodeRef.current ?? callStateRef.current.roomCode;
     cleanupSignalingListeners();
     cleanupPeerConnection();
+    wipeLocalSessionData();
     endedLocallyRef.current = false;
-    setCallState((prev) => createInitialCallState(prev.localName));
-  }, [cleanupPeerConnection, cleanupSignalingListeners]);
+    setCallState(createInitialCallState(''));
+    if (code) {
+      void purgeRoomDocuments(code);
+    }
+  }, [
+    cleanupPeerConnection,
+    cleanupSignalingListeners,
+    purgeRoomDocuments,
+    wipeLocalSessionData,
+  ]);
 
   const toggleMic = useCallback(() => {
     setIsMicMuted((prev) => {
@@ -994,8 +1047,13 @@ export function useWebRTCCall() {
 
     if (navigator.mediaDevices?.getUserMedia) {
       try {
+        const videoConstraints = getPreferredCameraVideoConstraints(
+          nextFacing,
+          window.innerWidth,
+          window.innerHeight,
+        );
         const newStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: nextFacing },
+          video: videoConstraints,
           audio: false,
         });
         const oldVideoTracks = rawMediaStreamRef.current?.getVideoTracks() ?? [];

@@ -39,6 +39,7 @@ import {
 } from '../utils/pipPosition';
 import type { VideoEffectsSettings } from '../utils/filters';
 import type { VideoEffectsProcessor } from '../utils/videoProcessor';
+import { useResponsiveVideoFit } from '../hooks/useResponsiveVideoFit';
 import { LocalVideoView } from './LocalVideoView';
 import { EffectsDrawer } from './EffectsDrawer';
 
@@ -114,6 +115,7 @@ export function CallStage({
   const [pipPos, setPipPos] = useState<PipPoint | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const remoteContainerRef = useRef<HTMLDivElement | null>(null);
   const pipRef = useRef<HTMLButtonElement | null>(null);
   const dragStateRef = useRef<{
     pointerId: number;
@@ -125,6 +127,24 @@ export function CallStage({
   } | null>(null);
   const suppressNextClickRef = useRef(false);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const { fitMode: remoteFitMode, isPortraitMedia: isRemotePortrait } =
+    useResponsiveVideoFit(remoteContainerRef, remoteVideoRef, [
+      remoteStream,
+      layoutMode,
+      isSwapped,
+      callState.phase,
+    ]);
+
+  const localTrackSettings = localMediaStream?.getVideoTracks()[0]?.getSettings();
+  const isLocalPortrait = Boolean(
+    localTrackSettings?.height &&
+      localTrackSettings?.width &&
+      localTrackSettings.height > localTrackSettings.width,
+  );
+  const pipIsPortrait = isSwapped
+    ? isRemotePortrait
+    : isLocalPortrait || (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
 
   useEffect(() => {
     const el = remoteVideoRef.current;
@@ -157,9 +177,19 @@ export function CallStage({
     };
 
     updateBounds();
+    const observer =
+      typeof ResizeObserver !== 'undefined' && stageRef.current
+        ? new ResizeObserver(updateBounds)
+        : null;
+    if (observer && stageRef.current) {
+      observer.observe(stageRef.current);
+    }
     window.addEventListener('resize', updateBounds);
-    return () => window.removeEventListener('resize', updateBounds);
-  }, [callState.phase, layoutMode]);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateBounds);
+    };
+  }, [callState.phase, layoutMode, pipIsPortrait]);
 
   const handlePipPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     const stage = stageRef.current;
@@ -273,21 +303,25 @@ export function CallStage({
   const renderRemoteVideoSurface = () => {
     const hasVideoTrack = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0);
     return (
-      <div className="relative h-full w-full overflow-hidden bg-slate-900">
+      <div
+        ref={remoteContainerRef}
+        className="relative h-full w-full overflow-hidden bg-slate-950"
+      >
         <video
           ref={remoteVideoRef}
           autoPlay
           playsInline
           data-testid="remote-video-element"
-          className={`h-full w-full object-cover ${
-            callState.remoteVideoOff || !hasVideoTrack ? 'hidden' : 'block'
-          }`}
+          data-fit-mode={remoteFitMode}
+          className={`h-full w-full ${
+            remoteFitMode === 'contain' ? 'object-contain' : 'object-cover'
+          } ${callState.remoteVideoOff || !hasVideoTrack ? 'hidden' : 'block'}`}
         />
 
         {(callState.remoteVideoOff || !hasVideoTrack) && (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-900 px-4 text-center text-white">
-            <VideoOff className="h-8 w-8 text-slate-400" />
-            <p className="text-base font-semibold">{callState.remoteName}</p>
+            <VideoOff className="h-7 w-7 text-slate-400 sm:h-8 sm:w-8" />
+            <p className="text-sm font-semibold sm:text-base">{callState.remoteName}</p>
             <p className="text-xs text-slate-400">
               {callState.remoteVideoOff ? 'Camera is off' : 'Waiting for video feed...'}
             </p>
@@ -295,7 +329,7 @@ export function CallStage({
         )}
 
         {callState.remoteMuted && (
-          <div className="absolute bottom-24 left-4 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm backdrop-blur-md">
+          <div className="absolute bottom-20 left-3 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-800 shadow-sm backdrop-blur-md sm:bottom-24 sm:left-4 sm:px-3 sm:py-1.5 sm:text-xs">
             <MicOff className="h-3.5 w-3.5 text-red-500" />
             <span>{callState.remoteName} muted</span>
           </div>
@@ -364,7 +398,7 @@ export function CallStage({
               )}
             </div>
 
-            {/* Draggable Floating User Preview Box (move anywhere over screen, tap to swap) */}
+            {/* Draggable Floating User Preview Box (auto-sized to device & camera shape) */}
             <button
               ref={pipRef}
               type="button"
@@ -386,9 +420,9 @@ export function CallStage({
                   ? { transform: `translate3d(${pipPos.x}px, ${pipPos.y}px, 0)` }
                   : undefined
               }
-              className={`group absolute z-20 aspect-[3/4] w-28 touch-none select-none overflow-hidden rounded-2xl border-2 border-white bg-slate-900 shadow-xl cursor-grab active:cursor-grabbing sm:w-36 ${
-                pipPos ? 'left-0 top-0' : 'right-3 top-18 sm:right-6'
-              }`}
+              className={`group absolute z-20 touch-none select-none overflow-hidden rounded-2xl border-2 border-white bg-slate-900 shadow-xl cursor-grab active:cursor-grabbing ${
+                pipIsPortrait ? 'aspect-[3/4] w-20 sm:w-28 md:w-32' : 'aspect-[4/3] w-28 sm:w-36 md:w-44'
+              } ${pipPos ? 'left-0 top-0' : 'right-3 top-16 sm:right-6 sm:top-18'}`}
             >
               {isSwapped ? (
                 renderRemoteVideoSurface()
@@ -411,13 +445,13 @@ export function CallStage({
         )}
 
         {/* Top Minimal Frosted Call Header */}
-        <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-3 px-3 py-3 sm:px-6">
-          <div className="pointer-events-auto flex items-center gap-2.5 rounded-full bg-white/90 px-3.5 py-2 shadow-sm backdrop-blur-md">
-            <div>
-              <p className="text-sm font-semibold leading-tight text-slate-900">
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          <div className="pointer-events-auto flex max-w-[46vw] items-center gap-2 rounded-full bg-white/90 px-3 py-1.5 shadow-sm backdrop-blur-md sm:max-w-xs sm:px-3.5 sm:py-2">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold leading-tight text-slate-900 sm:text-sm">
                 {isWaiting ? 'Waiting to join' : callState.remoteName}
               </p>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <div className="flex items-center gap-1 text-[10px] text-slate-500 sm:gap-1.5 sm:text-[11px]">
                 {isConnected ? (
                   <span className="font-mono font-semibold tabular-nums text-slate-700">
                     {formatCallDuration(callState.durationSeconds)}
@@ -428,19 +462,19 @@ export function CallStage({
                   <span>Share code</span>
                 )}
                 <span aria-hidden="true" className="text-slate-300">·</span>
-                <span>{audioRouteLabel}</span>
+                <span className="truncate">{audioRouteLabel}</span>
               </div>
             </div>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-2">
+          <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
             {isWaiting && callState.roomCode && (
               <button
                 type="button"
                 onClick={handleCopyCode}
                 data-testid="room-code-display"
                 aria-label={`Copy room code ${formattedCode}`}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-[#0095F6] px-3.5 text-xs font-mono font-bold tracking-[0.12em] text-white shadow-md transition-colors hover:bg-[#0084db]"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#0095F6] px-3 text-[11px] font-mono font-bold tracking-[0.1em] text-white shadow-md transition-colors hover:bg-[#0084db] sm:min-h-[42px] sm:gap-2 sm:px-3.5 sm:text-xs sm:tracking-[0.12em]"
               >
                 <span>{formattedCode}</span>
                 {copiedCode ? (
@@ -455,7 +489,7 @@ export function CallStage({
               type="button"
               onClick={onFlipCamera}
               aria-label="Switch front or back camera"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white sm:min-h-[44px] sm:min-w-[44px]"
             >
               <RefreshCw className="h-4 w-4" />
             </button>
@@ -469,7 +503,7 @@ export function CallStage({
                     ? 'Switch to split screen'
                     : 'Switch to picture in picture'
                 }
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white sm:min-h-[44px] sm:min-w-[44px]"
               >
                 {layoutMode === 'pip' ? (
                   <Columns2 className="h-4 w-4" />
@@ -548,23 +582,23 @@ export function CallStage({
             </div>
           )}
 
-          {/* Simple Phone-Friendly Call Controls */}
+          {/* Simple Phone-Friendly Auto-Scaling Call Controls */}
           <nav
             aria-label="Call controls"
-            className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-white/95 px-3 py-2 shadow-xl backdrop-blur-xl sm:gap-2.5 sm:px-4"
+            className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1.5 shadow-xl backdrop-blur-xl sm:gap-2.5 sm:px-4 sm:py-2"
           >
             <button
               type="button"
               onClick={onToggleCamera}
               aria-label={isCameraOff ? 'Turn camera on' : 'Turn camera off'}
               aria-pressed={isCameraOff}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                 isCameraOff
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               }`}
             >
-              {isCameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+              {isCameraOff ? <VideoOff className="h-4 w-4 sm:h-5 sm:w-5" /> : <Video className="h-4 w-4 sm:h-5 sm:w-5" />}
             </button>
 
             <button
@@ -572,13 +606,13 @@ export function CallStage({
               onClick={onToggleMic}
               aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
               aria-pressed={isMicMuted}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                 isMicMuted
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               }`}
             >
-              {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+              {isMicMuted ? <MicOff className="h-4 w-4 sm:h-5 sm:w-5" /> : <Mic className="h-4 w-4 sm:h-5 sm:w-5" />}
             </button>
 
             <button
@@ -589,7 +623,7 @@ export function CallStage({
               }}
               aria-label={`Audio output: ${audioRouteLabel}. Change between Normal Call, Speaker, and Bluetooth`}
               aria-expanded={showAudioSheet}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                 showAudioSheet || audioRoute === 'bluetooth'
                   ? 'bg-[#0095F6] text-white'
                   : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
@@ -605,13 +639,13 @@ export function CallStage({
               }}
               aria-label="Toggle filters and backgrounds"
               aria-expanded={showEffects}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                 showEffects
                   ? 'bg-[#0095F6] text-white'
                   : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               }`}
             >
-              <Sparkles className="h-5 w-5" />
+              <Sparkles className="h-4 w-4 sm:h-5 sm:w-5" />
             </button>
 
             <button
@@ -619,22 +653,22 @@ export function CallStage({
               onClick={onToggleFaceFlip}
               aria-label="Swap camera left to right"
               aria-pressed={effects.isFaceFlipped}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                 effects.isFaceFlipped
                   ? 'bg-[#0095F6] text-white'
                   : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
               }`}
             >
-              <FlipHorizontal2 className="h-5 w-5" />
+              <FlipHorizontal2 className="h-4 w-4 sm:h-5 sm:w-5" />
             </button>
 
             <button
               type="button"
               onClick={onEndCall}
               aria-label="Cut call"
-              className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[#EF4444] px-4 text-xs font-semibold text-white transition-colors hover:bg-red-600 active:scale-95 sm:h-12 sm:px-5"
+              className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#EF4444] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-red-600 active:scale-95 sm:h-12 sm:px-5"
             >
-              <PhoneOff className="h-5 w-5" />
+              <PhoneOff className="h-4 w-4 sm:h-5 sm:w-5" />
               <span className="hidden sm:inline">Cut</span>
             </button>
           </nav>
