@@ -1,0 +1,175 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidRoomId(roomId) {
+      return roomId is string && roomId.matches('^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$');
+    }
+
+    function isValidCandidateId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDisplayName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 24;
+    }
+
+    function isValidSessionDescription(desc, expectedType) {
+      return desc is map
+        && desc.keys().hasAll(['type', 'sdp'])
+        && desc.keys().hasOnly(['type', 'sdp'])
+        && desc.type == expectedType
+        && desc.sdp is string
+        && desc.sdp.size() >= 1
+        && desc.sdp.size() <= 16384;
+    }
+
+    function isValidRoomShape(data) {
+      return data.keys().hasAll(['status', 'callerName', 'callerMuted', 'callerVideoOff', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'status',
+          'callerName',
+          'callerMuted',
+          'callerVideoOff',
+          'receiverName',
+          'receiverMuted',
+          'receiverVideoOff',
+          'offer',
+          'answer',
+          'endedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.status in ['waiting', 'connecting', 'connected', 'ended']
+        && isValidDisplayName(data.callerName)
+        && data.callerMuted is bool
+        && data.callerVideoOff is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('receiverName' in data) || isValidDisplayName(data.receiverName))
+        && (!('receiverMuted' in data) || data.receiverMuted is bool)
+        && (!('receiverVideoOff' in data) || data.receiverVideoOff is bool)
+        && (!('offer' in data) || isValidSessionDescription(data.offer, 'offer'))
+        && (!('answer' in data) || isValidSessionDescription(data.answer, 'answer'))
+        && (!('endedBy' in data) || data.endedBy in ['caller', 'receiver']);
+    }
+
+    function isValidCandidateShape(data) {
+      return data.keys().hasAll(['candidate', 'createdAt'])
+        && data.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.candidate is string
+        && data.candidate.size() >= 1
+        && data.candidate.size() <= 1024
+        && data.createdAt is timestamp
+        && (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 64))
+        && (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || (data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32));
+    }
+
+    // Startup connection validation check (read-only single document get)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Ephemeral WebRTC signaling rooms (capability-code protected; zero list/scraping)
+    match /rooms/{roomId} {
+      allow get: if isValidRoomId(roomId);
+      allow list: if false;
+
+      allow create: if isValidRoomId(roomId)
+        && isValidRoomShape(incoming())
+        && incoming().status == 'waiting'
+        && incoming().keys().hasOnly(['status', 'callerName', 'callerMuted', 'callerVideoOff', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidRoomId(roomId)
+        && isValidRoomShape(incoming())
+        && existing().status != 'ended'
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Receiver joins waiting room
+          (
+            existing().status == 'waiting'
+            && incoming().status == 'connecting'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receiverName', 'receiverMuted', 'receiverVideoOff', 'updatedAt'])
+            && incoming().keys().hasAll(['receiverName', 'receiverMuted', 'receiverVideoOff'])
+          )
+          // Action 2: Caller publishes SDP offer once
+          || (
+            existing().status in ['waiting', 'connecting', 'connected']
+            && !('offer' in existing())
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['offer', 'updatedAt'])
+            && 'offer' in incoming()
+          )
+          // Action 3: Receiver publishes SDP answer once after offer exists
+          || (
+            existing().status == 'connecting'
+            && 'offer' in existing()
+            && !('answer' in existing())
+            && incoming().status == 'connected'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
+            && 'answer' in incoming()
+          )
+          // Action 4: Caller updates mic/camera mute state
+          || (
+            incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['callerMuted', 'callerVideoOff', 'updatedAt'])
+          )
+          // Action 5: Receiver updates mic/camera mute state
+          || (
+            incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['receiverMuted', 'receiverVideoOff', 'updatedAt'])
+          )
+          // Action 6: Either peer ends the call (terminal lock)
+          || (
+            incoming().status == 'ended'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedBy', 'updatedAt'])
+            && 'endedBy' in incoming()
+          )
+        );
+
+      allow delete: if isValidRoomId(roomId);
+
+      match /callerCandidates/{candidateId} {
+        allow get, list: if isValidRoomId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId));
+        allow create: if isValidRoomId(roomId)
+          && isValidCandidateId(candidateId)
+          && isValidCandidateShape(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended';
+        allow update: if false;
+        allow delete: if isValidRoomId(roomId) && isValidCandidateId(candidateId);
+      }
+
+      match /receiverCandidates/{candidateId} {
+        allow get, list: if isValidRoomId(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId));
+        allow create: if isValidRoomId(roomId)
+          && isValidCandidateId(candidateId)
+          && isValidCandidateShape(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status != 'ended';
+        allow update: if false;
+        allow delete: if isValidRoomId(roomId) && isValidCandidateId(candidateId);
+      }
+    }
+  }
+}

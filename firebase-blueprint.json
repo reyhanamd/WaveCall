@@ -1,0 +1,110 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Ephemeral WebRTC signaling room keyed by a 6-character uppercase room code. Deleted automatically when the call ends.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "connecting", "connected", "ended"],
+          "description": "Lifecycle phase of the room signaling handshake."
+        },
+        "callerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Display name of the caller who created the room."
+        },
+        "callerMuted": {
+          "type": "boolean",
+          "description": "Whether the caller microphone is currently muted."
+        },
+        "callerVideoOff": {
+          "type": "boolean",
+          "description": "Whether the caller camera is currently turned off or unavailable."
+        },
+        "receiverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Display name of the receiver who joined with the room code."
+        },
+        "receiverMuted": {
+          "type": "boolean",
+          "description": "Whether the receiver microphone is currently muted."
+        },
+        "receiverVideoOff": {
+          "type": "boolean",
+          "description": "Whether the receiver camera is currently turned off or unavailable."
+        },
+        "offer": {
+          "type": "object",
+          "description": "WebRTC SDP offer object ({ type: 'offer', sdp: string })."
+        },
+        "answer": {
+          "type": "object",
+          "description": "WebRTC SDP answer object ({ type: 'answer', sdp: string })."
+        },
+        "endedBy": {
+          "type": "string",
+          "enum": ["caller", "receiver"],
+          "description": "Role of the participant who ended the call."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest signaling update."
+        }
+      },
+      "required": ["status", "callerName", "callerMuted", "callerVideoOff", "createdAt", "updatedAt"]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "Ephemeral WebRTC ICE candidate exchanged between caller and receiver.",
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Serialized ICE candidate attribute string."
+        },
+        "sdpMid": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Media stream identification tag."
+        },
+        "sdpMLineIndex": {
+          "type": "number",
+          "description": "Zero-based index of the media description."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the candidate was added."
+        }
+      },
+      "required": ["candidate", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Ephemeral signaling document for a single two-peer video call."
+    },
+    "/rooms/{roomId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates trickled by the caller."
+    },
+    "/rooms/{roomId}/receiverCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates trickled by the receiver."
+    }
+  }
+}
