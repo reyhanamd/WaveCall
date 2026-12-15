@@ -1,0 +1,488 @@
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  Bluetooth,
+  Check,
+  Columns2,
+  Copy,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  PictureInPicture2,
+  RefreshCw,
+  Sparkles,
+  Video,
+  VideoOff,
+  Volume2,
+} from 'lucide-react';
+import { formatCallDuration, type CallSessionState } from '../utils/callState';
+import {
+  AUDIO_ROUTE_OPTIONS,
+  getBluetoothStatusLabel,
+  getVolumeForAudioMode,
+  pickSinkIdForMode,
+  type AudioOutputDeviceInfo,
+  type AudioRouteMode,
+} from '../utils/audioOutput';
+import { formatRoomCode } from '../utils/roomCode';
+import type { VideoEffectsSettings } from '../utils/filters';
+import type { VideoEffectsProcessor } from '../utils/videoProcessor';
+import { LocalVideoView } from './LocalVideoView';
+import { EffectsDrawer } from './EffectsDrawer';
+
+interface CallStageProps {
+  callState: CallSessionState;
+  remoteStream: MediaStream | null;
+  localMediaStream: MediaStream | null;
+  cameraError: string | null;
+  onRetryCamera: () => void;
+  effects: VideoEffectsSettings;
+  onEffectsChange: (updater: (prev: VideoEffectsSettings) => VideoEffectsSettings) => void;
+  isMicMuted: boolean;
+  isCameraOff: boolean;
+  audioRoute: AudioRouteMode;
+  availableAudioOutputs: AudioOutputDeviceInfo[];
+  onAudioRouteChange: (mode: AudioRouteMode) => void;
+  onRefreshAudioOutputs: () => void;
+  onToggleMic: () => void;
+  onToggleCamera: () => void;
+  onFlipCamera: () => void;
+  onEndCall: () => void;
+  processorRef: RefObject<VideoEffectsProcessor | null>;
+}
+
+export function CallStage({
+  callState,
+  remoteStream,
+  localMediaStream,
+  cameraError,
+  onRetryCamera,
+  effects,
+  onEffectsChange,
+  isMicMuted,
+  isCameraOff,
+  audioRoute,
+  availableAudioOutputs,
+  onAudioRouteChange,
+  onRefreshAudioOutputs,
+  onToggleMic,
+  onToggleCamera,
+  onFlipCamera,
+  onEndCall,
+  processorRef,
+}: CallStageProps) {
+  const [layoutMode, setLayoutMode] = useState<'pip' | 'split'>('pip');
+  const [isSwapped, setIsSwapped] = useState(false);
+  const [showEffects, setShowEffects] = useState(false);
+  const [showAudioSheet, setShowAudioSheet] = useState(false);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = remoteVideoRef.current;
+    if (!el || !remoteStream) return;
+    el.srcObject = remoteStream;
+    el.volume = getVolumeForAudioMode(audioRoute);
+    el.play().catch(() => {
+      el.muted = true;
+      el.play().catch(() => undefined);
+    });
+  }, [remoteStream, layoutMode, isSwapped, callState.phase, audioRoute]);
+
+  const handleSelectAudioRoute = async (mode: AudioRouteMode) => {
+    onAudioRouteChange(mode);
+    setAudioNotice(null);
+    const el = remoteVideoRef.current;
+    if (el) {
+      el.volume = getVolumeForAudioMode(mode);
+      const sinkId = pickSinkIdForMode(mode, availableAudioOutputs);
+      if (typeof el.setSinkId === 'function' && sinkId) {
+        try {
+          await el.setSinkId(sinkId);
+        } catch {
+          // Browser restricted sink change; volume profile still applies
+        }
+      } else if (mode === 'bluetooth' && !sinkId) {
+        setAudioNotice('Pair a Bluetooth headset to route audio wirelessly.');
+      }
+    } else if (mode === 'bluetooth') {
+      const sinkId = pickSinkIdForMode(mode, availableAudioOutputs);
+      if (!sinkId) {
+        setAudioNotice('Bluetooth audio routes automatically once paired.');
+      }
+    }
+    setShowAudioSheet(false);
+  };
+
+  const handleCopyCode = async () => {
+    if (!callState.roomCode) return;
+    try {
+      await navigator.clipboard.writeText(callState.roomCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
+  const formattedCode = callState.roomCode ? formatRoomCode(callState.roomCode) : '';
+  const isWaiting = callState.phase === 'waiting';
+  const isConnecting = callState.phase === 'connecting';
+  const isConnected = callState.phase === 'connected';
+
+  const renderAudioIcon = () => {
+    if (audioRoute === 'bluetooth') return <Bluetooth className="h-5 w-5" />;
+    if (audioRoute === 'normal') return <Phone className="h-5 w-5" />;
+    return <Volume2 className="h-5 w-5" />;
+  };
+
+  const audioRouteLabel =
+    audioRoute === 'bluetooth'
+      ? 'Bluetooth'
+      : audioRoute === 'normal'
+        ? 'Normal'
+        : 'Speaker';
+
+  const renderRemoteVideoSurface = () => {
+    const hasVideoTrack = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0);
+    return (
+      <div className="relative h-full w-full overflow-hidden bg-slate-900">
+        <video
+          ref={remoteVideoRef}
+          autoPlay
+          playsInline
+          data-testid="remote-video-element"
+          className={`h-full w-full object-cover ${
+            callState.remoteVideoOff || !hasVideoTrack ? 'hidden' : 'block'
+          }`}
+        />
+
+        {(callState.remoteVideoOff || !hasVideoTrack) && (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-900 px-4 text-center text-white">
+            <VideoOff className="h-8 w-8 text-slate-400" />
+            <p className="text-base font-semibold">{callState.remoteName}</p>
+            <p className="text-xs text-slate-400">
+              {callState.remoteVideoOff ? 'Camera is off' : 'Waiting for video feed...'}
+            </p>
+          </div>
+        )}
+
+        {callState.remoteMuted && (
+          <div className="absolute bottom-24 left-4 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-medium text-slate-800 shadow-sm backdrop-blur-md">
+            <MicOff className="h-3.5 w-3.5 text-red-500" />
+            <span>{callState.remoteName} muted</span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <main
+      data-testid="call-stage"
+      data-call-phase={callState.phase}
+      className="relative flex h-dvh w-full flex-col overflow-hidden bg-slate-950"
+    >
+      <div className="relative flex-1 overflow-hidden">
+        {isWaiting ? (
+          <div className="relative h-full w-full">
+            <LocalVideoView
+              localMediaStream={localMediaStream}
+              effects={effects}
+              isCameraOff={isCameraOff}
+              cameraError={cameraError}
+              onRetryCamera={onRetryCamera}
+              processorRef={processorRef}
+              label="Your live video while waiting"
+            />
+          </div>
+        ) : layoutMode === 'split' ? (
+          <div className="grid h-full w-full grid-cols-1 gap-0.5 bg-black md:grid-cols-2">
+            <div className="relative h-full w-full overflow-hidden">
+              {renderRemoteVideoSurface()}
+              <span className="absolute bottom-24 left-4 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-slate-900 backdrop-blur-md">
+                {callState.remoteName}
+              </span>
+            </div>
+            <div className="relative h-full w-full overflow-hidden bg-slate-900">
+              <LocalVideoView
+                localMediaStream={localMediaStream}
+                effects={effects}
+                isCameraOff={isCameraOff}
+                cameraError={cameraError}
+                onRetryCamera={onRetryCamera}
+                processorRef={processorRef}
+                label="Your live video"
+              />
+              <span className="absolute bottom-24 left-4 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-slate-900 backdrop-blur-md">
+                {callState.localName || 'You'}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="relative h-full w-full">
+            <div className="h-full w-full">
+              {isSwapped ? (
+                <LocalVideoView
+                  localMediaStream={localMediaStream}
+                  effects={effects}
+                  isCameraOff={isCameraOff}
+                  cameraError={cameraError}
+                  onRetryCamera={onRetryCamera}
+                  processorRef={processorRef}
+                  label="Your live video"
+                />
+              ) : (
+                renderRemoteVideoSurface()
+              )}
+            </div>
+
+            {/* Floating Top-Right Local Video PiP */}
+            <button
+              type="button"
+              onClick={() => setIsSwapped((prev) => !prev)}
+              aria-label="Swap main video and floating preview"
+              className="group absolute right-3 top-18 z-20 aspect-[3/4] w-28 overflow-hidden rounded-2xl border-2 border-white bg-slate-900 shadow-xl transition-transform duration-150 active:scale-95 sm:right-6 sm:w-36"
+            >
+              {isSwapped ? (
+                renderRemoteVideoSurface()
+              ) : (
+                <LocalVideoView
+                  localMediaStream={localMediaStream}
+                  effects={effects}
+                  isCameraOff={isCameraOff}
+                  cameraError={cameraError}
+                  processorRef={processorRef}
+                  compact
+                  label="Your floating video preview"
+                />
+              )}
+              <span className="absolute bottom-1.5 left-1.5 rounded-md bg-white/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-900">
+                {isSwapped ? callState.remoteName : 'You'}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Top Minimal Frosted Call Header */}
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-3 px-3 py-3 sm:px-6">
+          <div className="pointer-events-auto flex items-center gap-2.5 rounded-full bg-white/90 px-3.5 py-2 shadow-sm backdrop-blur-md">
+            <div>
+              <p className="text-sm font-semibold leading-tight text-slate-900">
+                {isWaiting ? 'Waiting to join' : callState.remoteName}
+              </p>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                {isConnected ? (
+                  <span className="font-mono font-semibold tabular-nums text-slate-700">
+                    {formatCallDuration(callState.durationSeconds)}
+                  </span>
+                ) : isConnecting ? (
+                  <span>Connecting...</span>
+                ) : (
+                  <span>Share code</span>
+                )}
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>{audioRouteLabel}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="pointer-events-auto flex items-center gap-2">
+            {isWaiting && callState.roomCode && (
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                data-testid="room-code-display"
+                aria-label={`Copy room code ${formattedCode}`}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-[#0095F6] px-3.5 text-xs font-mono font-bold tracking-[0.12em] text-white shadow-md transition-colors hover:bg-[#0084db]"
+              >
+                <span>{formattedCode}</span>
+                {copiedCode ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+
+            {!isWaiting && (
+              <button
+                type="button"
+                onClick={() => setLayoutMode((m) => (m === 'pip' ? 'split' : 'pip'))}
+                aria-label={
+                  layoutMode === 'pip'
+                    ? 'Switch to split screen'
+                    : 'Switch to picture in picture'
+                }
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white"
+              >
+                {layoutMode === 'pip' ? (
+                  <Columns2 className="h-4 w-4" />
+                ) : (
+                  <PictureInPicture2 className="h-4 w-4" />
+                )}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Bottom Dock + Audio Output Sheet & Filters */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2.5 px-3 pb-4 pt-8 sm:px-6 sm:pb-6">
+          {audioNotice && (
+            <div className="pointer-events-auto rounded-full bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-md">
+              {audioNotice}
+            </div>
+          )}
+
+          {showAudioSheet && (
+            <div
+              role="dialog"
+              aria-label="Audio output options"
+              className="pointer-events-auto w-full max-w-xs rounded-2xl bg-white/95 p-2 text-slate-900 shadow-xl backdrop-blur-xl"
+            >
+              <p className="px-3 py-1.5 text-xs font-semibold text-slate-500">
+                Call Audio Output
+              </p>
+              <div className="space-y-1">
+                {AUDIO_ROUTE_OPTIONS.map((option) => {
+                  const selected = audioRoute === option.mode;
+                  const subtitle =
+                    option.mode === 'bluetooth'
+                      ? getBluetoothStatusLabel(availableAudioOutputs)
+                      : option.subtitle;
+                  return (
+                    <button
+                      key={option.mode}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectAudioRoute(option.mode)}
+                      className={`flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
+                        selected
+                          ? 'bg-[#0095F6]/10 text-[#0077c7]'
+                          : 'text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                            selected
+                              ? 'bg-[#0095F6] text-white'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {option.mode === 'normal' && <Phone className="h-4 w-4" />}
+                          {option.mode === 'speaker' && <Volume2 className="h-4 w-4" />}
+                          {option.mode === 'bluetooth' && <Bluetooth className="h-4 w-4" />}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold">{option.title}</p>
+                          <p className="truncate text-[11px] text-slate-500">{subtitle}</p>
+                        </div>
+                      </div>
+                      {selected && <Check className="h-4 w-4 shrink-0 text-[#0095F6]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {showEffects && (
+            <div className="pointer-events-auto w-full max-w-2xl">
+              <EffectsDrawer effects={effects} onChange={onEffectsChange} compact />
+            </div>
+          )}
+
+          {/* Simple Phone-Friendly Call Controls */}
+          <nav
+            aria-label="Call controls"
+            className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-white/95 px-3 py-2 shadow-xl backdrop-blur-xl sm:gap-2.5 sm:px-4"
+          >
+            <button
+              type="button"
+              onClick={onToggleCamera}
+              aria-label={isCameraOff ? 'Turn camera on' : 'Turn camera off'}
+              aria-pressed={isCameraOff}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+                isCameraOff
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
+            >
+              {isCameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMic}
+              aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
+              aria-pressed={isMicMuted}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+                isMicMuted
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
+            >
+              {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onRefreshAudioOutputs();
+                setShowAudioSheet((v) => !v);
+                setShowEffects(false);
+              }}
+              aria-label={`Audio output: ${audioRouteLabel}. Change between Normal Call, Speaker, and Bluetooth`}
+              aria-expanded={showAudioSheet}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+                showAudioSheet || audioRoute === 'bluetooth'
+                  ? 'bg-[#0095F6] text-white'
+                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
+            >
+              {renderAudioIcon()}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowEffects((v) => !v);
+                setShowAudioSheet(false);
+              }}
+              aria-label="Toggle filters and backgrounds"
+              aria-expanded={showEffects}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+                showEffects
+                  ? 'bg-[#0095F6] text-white'
+                  : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
+              }`}
+            >
+              <Sparkles className="h-5 w-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onFlipCamera}
+              aria-label="Flip or mirror camera"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-800 transition-colors hover:bg-slate-200 sm:h-12 sm:w-12"
+            >
+              <RefreshCw className="h-5 w-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onEndCall}
+              aria-label="Cut call"
+              className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[#EF4444] px-4 text-xs font-semibold text-white transition-colors hover:bg-red-600 active:scale-95 sm:h-12 sm:px-5"
+            >
+              <PhoneOff className="h-5 w-5" />
+              <span className="hidden sm:inline">Cut</span>
+            </button>
+          </nav>
+        </div>
+      </div>
+    </main>
+  );
+}

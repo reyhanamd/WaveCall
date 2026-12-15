@@ -1,0 +1,6 @@
+{
+  "name": "InstaCall",
+  "description": "Ephemeral Instagram-style WebRTC video calling with real-time filters, backgrounds, and room codes. No recordings or call history are saved.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
