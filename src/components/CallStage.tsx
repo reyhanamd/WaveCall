@@ -39,6 +39,10 @@ import {
 } from '../utils/pipPosition';
 import type { VideoEffectsSettings } from '../utils/filters';
 import type { VideoEffectsProcessor } from '../utils/videoProcessor';
+import {
+  CONTROLS_AUTO_HIDE_MS,
+  createAutoHideController,
+} from '../utils/controlsVisibility';
 import { useResponsiveVideoFit } from '../hooks/useResponsiveVideoFit';
 import { LocalVideoView } from './LocalVideoView';
 import { EffectsDrawer } from './EffectsDrawer';
@@ -94,12 +98,15 @@ export function CallStage({
   showAudioSheet: controlledShowAudioSheet,
   onShowAudioSheetChange,
 }: CallStageProps) {
-  const [layoutMode, setLayoutMode] = useState<'pip' | 'split'>('pip');
+  const [layoutMode, setLayoutMode] = useState<'split' | 'pip'>('split');
   const [isSwapped, setIsSwapped] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [internalShowEffects, setInternalShowEffects] = useState(false);
   const [internalShowAudioSheet, setInternalShowAudioSheet] = useState(false);
   const showEffects = controlledShowEffects ?? internalShowEffects;
   const showAudioSheet = controlledShowAudioSheet ?? internalShowAudioSheet;
+
+  const autoHideRef = useRef<ReturnType<typeof createAutoHideController> | null>(null);
 
   const setEffectsOpen = (open: boolean) => {
     setInternalShowEffects(open);
@@ -127,6 +134,36 @@ export function CallStage({
   } | null>(null);
   const suppressNextClickRef = useRef(false);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const controlsVisibleRef = useRef(controlsVisible);
+  controlsVisibleRef.current = controlsVisible;
+
+  useEffect(() => {
+    const controller = createAutoHideController(
+      (visible) => setControlsVisible(visible),
+      CONTROLS_AUTO_HIDE_MS,
+    );
+    autoHideRef.current = controller;
+    controller.registerActivity();
+    return () => {
+      controller.dispose();
+      autoHideRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    autoHideRef.current?.setPaused(showEffects || showAudioSheet);
+  }, [showEffects, showAudioSheet]);
+
+  const registerScreenActivity = () => {
+    if (!controlsVisibleRef.current) {
+      window.setTimeout(() => {
+        autoHideRef.current?.registerActivity();
+      }, 0);
+      return;
+    }
+    autoHideRef.current?.registerActivity();
+  };
 
   const { fitMode: remoteFitMode, isPortraitMedia: isRemotePortrait } =
     useResponsiveVideoFit(remoteContainerRef, remoteVideoRef, [
@@ -342,10 +379,77 @@ export function CallStage({
     <main
       data-testid="call-stage"
       data-call-phase={callState.phase}
+      data-layout-mode={layoutMode}
+      data-controls-visible={String(controlsVisible)}
+      onPointerDown={registerScreenActivity}
+      onPointerMove={(e) => {
+        if (e.pointerType !== 'mouse' || e.movementX !== 0 || e.movementY !== 0) {
+          registerScreenActivity();
+        }
+      }}
+      onTouchStart={registerScreenActivity}
+      onKeyDown={registerScreenActivity}
       className="relative flex h-dvh w-full flex-col overflow-hidden bg-slate-950"
     >
       <div ref={stageRef} className="relative flex-1 overflow-hidden">
-        {isWaiting ? (
+        {layoutMode === 'split' ? (
+          <div
+            data-testid="split-call-grid"
+            className="grid h-full w-full grid-cols-1 grid-rows-2 gap-0.5 bg-black md:grid-cols-2 md:grid-rows-1"
+          >
+            {/* Half 1: Receiver / Remote Peer */}
+            <div
+              data-testid="receiver-half"
+              className="relative min-h-0 min-w-0 h-full w-full overflow-hidden bg-slate-900"
+            >
+              {isWaiting ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 text-center text-white">
+                  <Video className="h-7 w-7 text-slate-400" />
+                  <p className="text-sm font-semibold sm:text-base">
+                    Waiting for receiver to join...
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    Share room code {formattedCode} to connect
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {renderRemoteVideoSurface()}
+                  <span
+                    className={`pointer-events-none absolute bottom-3 left-3 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-900 backdrop-blur-md transition-opacity duration-300 md:bottom-24 md:left-4 md:px-3 md:text-xs ${
+                      controlsVisible ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  >
+                    {callState.remoteName}
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* Half 2: Caller / You */}
+            <div
+              data-testid="caller-half"
+              className="relative min-h-0 min-w-0 h-full w-full overflow-hidden bg-slate-950"
+            >
+              <LocalVideoView
+                localMediaStream={localMediaStream}
+                effects={effects}
+                isCameraOff={isCameraOff}
+                cameraError={cameraError}
+                onRetryCamera={onRetryCamera}
+                processorRef={processorRef}
+                label="Your live video"
+              />
+              <span
+                className={`pointer-events-none absolute bottom-20 left-3 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-slate-900 backdrop-blur-md transition-opacity duration-300 sm:bottom-24 md:left-4 md:px-3 md:text-xs ${
+                  controlsVisible ? 'opacity-100' : 'opacity-0'
+                }`}
+              >
+                {callState.localName || 'You'}
+              </span>
+            </div>
+          </div>
+        ) : isWaiting ? (
           <div className="relative h-full w-full">
             <LocalVideoView
               localMediaStream={localMediaStream}
@@ -356,29 +460,6 @@ export function CallStage({
               processorRef={processorRef}
               label="Your live video while waiting"
             />
-          </div>
-        ) : layoutMode === 'split' ? (
-          <div className="grid h-full w-full grid-cols-1 gap-0.5 bg-black md:grid-cols-2">
-            <div className="relative h-full w-full overflow-hidden">
-              {renderRemoteVideoSurface()}
-              <span className="absolute bottom-24 left-4 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-slate-900 backdrop-blur-md">
-                {callState.remoteName}
-              </span>
-            </div>
-            <div className="relative h-full w-full overflow-hidden bg-slate-900">
-              <LocalVideoView
-                localMediaStream={localMediaStream}
-                effects={effects}
-                isCameraOff={isCameraOff}
-                cameraError={cameraError}
-                onRetryCamera={onRetryCamera}
-                processorRef={processorRef}
-                label="Your live video"
-              />
-              <span className="absolute bottom-24 left-4 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-slate-900 backdrop-blur-md">
-                {callState.localName || 'You'}
-              </span>
-            </div>
           </div>
         ) : (
           <div className="relative h-full w-full">
@@ -444,9 +525,19 @@ export function CallStage({
           </div>
         )}
 
-        {/* Top Minimal Frosted Call Header */}
-        <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-2.5 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
-          <div className="pointer-events-auto flex max-w-[46vw] items-center gap-2 rounded-full bg-white/90 px-3 py-1.5 shadow-sm backdrop-blur-md sm:max-w-xs sm:px-3.5 sm:py-2">
+        {/* Top Minimal Frosted Call Header (auto-hides after 2.5s inactivity) */}
+        <header
+          data-testid="call-top-bar"
+          aria-hidden={!controlsVisible}
+          className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-2.5 py-2.5 transition-opacity duration-300 sm:gap-3 sm:px-6 sm:py-3 ${
+            controlsVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div
+            className={`flex max-w-[46vw] items-center gap-2 rounded-full bg-white/90 px-3 py-1.5 shadow-sm backdrop-blur-md sm:max-w-xs sm:px-3.5 sm:py-2 ${
+              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold leading-tight text-slate-900 sm:text-sm">
                 {isWaiting ? 'Waiting to join' : callState.remoteName}
@@ -467,10 +558,15 @@ export function CallStage({
             </div>
           </div>
 
-          <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div
+            className={`flex shrink-0 items-center gap-1.5 sm:gap-2 ${
+              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
             {isWaiting && callState.roomCode && (
               <button
                 type="button"
+                tabIndex={controlsVisible ? 0 : -1}
                 onClick={handleCopyCode}
                 data-testid="room-code-display"
                 aria-label={`Copy room code ${formattedCode}`}
@@ -487,6 +583,7 @@ export function CallStage({
 
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={onFlipCamera}
               aria-label="Switch front or back camera"
               className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white sm:min-h-[44px] sm:min-w-[44px]"
@@ -494,29 +591,34 @@ export function CallStage({
               <RefreshCw className="h-4 w-4" />
             </button>
 
-            {!isWaiting && (
-              <button
-                type="button"
-                onClick={() => setLayoutMode((m) => (m === 'pip' ? 'split' : 'pip'))}
-                aria-label={
-                  layoutMode === 'pip'
-                    ? 'Switch to split screen'
-                    : 'Switch to picture in picture'
-                }
-                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white sm:min-h-[44px] sm:min-w-[44px]"
-              >
-                {layoutMode === 'pip' ? (
-                  <Columns2 className="h-4 w-4" />
-                ) : (
-                  <PictureInPicture2 className="h-4 w-4" />
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              tabIndex={controlsVisible ? 0 : -1}
+              onClick={() => setLayoutMode((m) => (m === 'split' ? 'pip' : 'split'))}
+              aria-label={
+                layoutMode === 'split'
+                  ? 'Switch to picture in picture'
+                  : 'Switch to split screen'
+              }
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full bg-white/90 text-slate-800 shadow-sm backdrop-blur-md transition-colors hover:bg-white sm:min-h-[44px] sm:min-w-[44px]"
+            >
+              {layoutMode === 'split' ? (
+                <PictureInPicture2 className="h-4 w-4" />
+              ) : (
+                <Columns2 className="h-4 w-4" />
+              )}
+            </button>
           </div>
         </header>
 
-        {/* Bottom Dock + Audio Output Sheet & Filters */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2.5 px-3 pb-4 pt-8 sm:px-6 sm:pb-6">
+        {/* Bottom Dock + Audio Output Sheet & Filters (auto-hides after 2.5s inactivity) */}
+        <div
+          data-testid="call-bottom-dock"
+          aria-hidden={!controlsVisible}
+          className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2.5 px-3 pb-4 pt-8 transition-opacity duration-300 sm:px-6 sm:pb-6 ${
+            controlsVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
           {audioNotice && (
             <div className="pointer-events-auto rounded-full bg-white/95 px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-md">
               {audioNotice}
@@ -585,10 +687,13 @@ export function CallStage({
           {/* Simple Phone-Friendly Auto-Scaling Call Controls */}
           <nav
             aria-label="Call controls"
-            className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1.5 shadow-xl backdrop-blur-xl sm:gap-2.5 sm:px-4 sm:py-2"
+            className={`flex max-w-full items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1.5 shadow-xl backdrop-blur-xl sm:gap-2.5 sm:px-4 sm:py-2 ${
+              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
           >
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={onToggleCamera}
               aria-label={isCameraOff ? 'Turn camera on' : 'Turn camera off'}
               aria-pressed={isCameraOff}
@@ -603,6 +708,7 @@ export function CallStage({
 
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={onToggleMic}
               aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
               aria-pressed={isMicMuted}
@@ -617,6 +723,7 @@ export function CallStage({
 
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={() => {
                 onRefreshAudioOutputs();
                 setAudioSheetOpen(!showAudioSheet);
@@ -634,6 +741,7 @@ export function CallStage({
 
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={() => {
                 setEffectsOpen(!showEffects);
               }}
@@ -650,6 +758,7 @@ export function CallStage({
 
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={onToggleFaceFlip}
               aria-label="Swap camera left to right"
               aria-pressed={effects.isFaceFlipped}
@@ -664,6 +773,7 @@ export function CallStage({
 
             <button
               type="button"
+              tabIndex={controlsVisible ? 0 : -1}
               onClick={onEndCall}
               aria-label="Cut call"
               className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#EF4444] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-red-600 active:scale-95 sm:h-12 sm:px-5"
